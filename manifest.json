@@ -1,0 +1,26 @@
+{
+  "name": "LingoTree 语树 — 树状主干语言习得",
+  "short_name": "语树 LingoTree",
+  "description": "以最小可用主干与可理解语料强化神经回路的通用语言习得应用，支持日语零基础至 N1 与离线 FSRS 复习。",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#F9F7F2",
+  "theme_color": "#226846",
+  "lang": "zh-CN",
+  "icons": [
+    {
+      "src": "./icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "./icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}
