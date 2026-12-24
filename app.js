@@ -278,6 +278,8 @@
       roleplayStep: 0,
       rootDrillState: {},
       lessonModalNodeId: null,
+      corpusTopicFilter: "all",
+      corpusLimit: 20,
       checkpointAnswers: {}
     };
 
@@ -603,11 +605,12 @@
 
       const filters = STATE.activeLang === "ja"
         ? [
-            { id: "all", label: "完整树（零基础→N1）" },
-            { id: "root", label: "根系 · 语音假名" },
+            { id: "all", label: `完整树（${pack.nodes.length}节点）` },
+            { id: "root", label: "根系 · 假名" },
             { id: "trunk_core", label: "主干 · N5-N4" },
             { id: "trunk_connect", label: "长句 · N3" },
-            { id: "crown", label: "树冠 · N2-N1" }
+            { id: "crown_n2", label: "进阶 · N2" },
+            { id: "crown_n1", label: "树冠 · N1" }
           ]
         : [{ id: "all", label: "全部主干节点" }];
 
@@ -615,8 +618,9 @@
         if (STATE.treeFilter === "all") return true;
         if (STATE.treeFilter === "root") return node.layer === "root";
         if (STATE.treeFilter === "trunk_core") return node.tier >= 1 && node.tier <= 5;
-        if (STATE.treeFilter === "trunk_connect") return node.tier === 6;
-        if (STATE.treeFilter === "crown") return node.tier >= 7;
+        if (STATE.treeFilter === "trunk_connect") return node.tier >= 6 && node.tier <= 7;
+        if (STATE.treeFilter === "crown_n2") return node.tier >= 8 && node.tier <= 9;
+        if (STATE.treeFilter === "crown_n1") return node.tier >= 10;
         return true;
       };
 
@@ -645,15 +649,18 @@
 
       const posMap = {};
       const tierLabels = {
-        0: { title: "Layer 0 · 根系", sub: "声音切分与符号边界" },
-        1: { title: "Layer 1 · 主干起步", sub: "语序与基础助词" },
-        2: { title: "Layer 1 · 核心骨架", sub: "存在、动作与焦点" },
-        3: { title: "Layer 2 · 形态变化", sub: "时间轴与形容词" },
-        4: { title: "Layer 2 · て形枢纽", sub: "动词核心表达引擎" },
-        5: { title: "Layer 2 · 口语钥匙", sub: "简体、ない与经历" },
-        6: { title: "Layer 3 · 长句连接", sub: "复句、引用与修饰从句" },
-        7: { title: "Layer 4 · 进阶树冠", sub: "N3–N2 被动/敬语/推量" },
-        8: { title: "Layer 5 · N1 树冠", sub: "书面逻辑与社论长难句" }
+        0: { title: "Layer 0 · 根系", sub: "46清音、促音长音与片假名" },
+        1: { title: "Layer 1 · 主干起步", sub: "判断语序、指示与语气" },
+        2: { title: "Layer 1 · 核心助词", sub: "存在、宾语、空间与焦点" },
+        3: { title: "Layer 2 · 形态与比较", sub: "时间轴、形容词、比较与量词" },
+        4: { title: "Layer 2 · て形枢纽", sub: "音变串联、进行、请求与能力" },
+        5: { title: "Layer 2 · 口语与视角", sub: "简体、经历、授受与意向形" },
+        6: { title: "Layer 3 · 复句与从句", sub: "因果转折、观点、定语与条件" },
+        7: { title: "Layer 3 · 进阶骨架", sub: "时间轴、目的变化、自他动词与限定" },
+        8: { title: "Layer 4 · N3–N2 引擎", sub: "被动使役、敬语、推量与复合动词" },
+        9: { title: "Layer 4 · N2 语义簇", sub: "依据联动、反转、情理断定与契机" },
+        10: { title: "Layer 5 · N1 书面簇", sub: "因果极限、让步反衬、立足与排他" },
+        11: { title: "Layer 5 · N1 终极树冠", sub: "高阶条件、格调感叹与社论长难句" }
       };
 
       sortedTiers.forEach((tier, rowIdx) => {
@@ -919,7 +926,7 @@
       const ls = getLangState();
       const prog = ls.nodeProgress[node.id] || { status: "locked", masteryScore: 0, exposureCount: 0, fsrs: FSRS.createInitialState() };
       const allCorpus = getAllCorpus();
-      const relatedCorpus = allCorpus.filter(c => c.targetNodeId === node.id || (c.tokens || []).some(t => (t.linkedNodeIds || []).includes(node.id))).slice(0, 3);
+      const relatedCorpus = allCorpus.filter(c => c.targetNodeId === node.id || (c.tokens || []).some(t => (t.linkedNodeIds || []).includes(node.id)));
       const attachedLeaves = (ls.leaves || []).filter(l => l.attachedNodeId === node.id);
 
       const statusTextMap = {
@@ -1134,6 +1141,25 @@
         if (filtered.length === 0) filtered = allCorpus.slice(0, 6);
       }
 
+      if (UI.corpusTopicFilter && UI.corpusTopicFilter !== "all") {
+        filtered = filtered.filter(c => (c.topicTags || []).includes(UI.corpusTopicFilter));
+      }
+      const totalMatched = filtered.length;
+      const visibleCorpus = filtered.slice(0, UI.corpusLimit);
+      const remainingCount = Math.max(0, totalMatched - visibleCorpus.length);
+
+      const topicPills = STATE.activeLang === "ja"
+        ? [
+            { id: "all", label: "全部场景" },
+            { id: "daily", label: "日常" },
+            { id: "cafe", label: "餐饮美食" },
+            { id: "travel", label: "交通出行" },
+            { id: "anime", label: "动漫口语" },
+            { id: "work", label: "职场敬语" },
+            { id: "n1", label: "N1 社论" }
+          ]
+        : [{ id: "all", label: "全部场景" }];
+
       const activeFilterNode = STATE.corpusNodeFilter
         ? pack.nodes.find(n => n.id === STATE.corpusNodeFilter)
         : null;
@@ -1148,7 +1174,7 @@
                 推荐 i+1 语料
               </button>
               <button data-corpus-scope="all" class="px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer transition ${STATE.corpusScope === "all" ? "bg-[var(--lt-forest)] text-white" : "bg-[var(--lt-bg-warm)] text-[var(--lt-muted)] hover:text-[var(--lt-ink)]"}">
-                全部语料（含 N1）
+                全部语料（${allCorpus.length} 条）
               </button>
               ${activeFilterNode ? `
                 <button data-corpus-scope="node" class="px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer transition flex items-center gap-1.5 ${STATE.corpusScope === "node" ? "bg-[var(--lt-wood)] text-white" : "bg-[var(--lt-wood-soft)] text-[var(--lt-wood)]"}">
@@ -1193,10 +1219,32 @@
             </p>
           `}
 
+          <!-- Topic Filter Bar + Count -->
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex items-center gap-1.5 overflow-x-auto lt-scroll pb-0.5">
+              ${topicPills.map(tp => `
+                <button data-corpus-topic="${tp.id}" class="px-2.5 py-1 rounded-lg text-xs font-medium whitespace-nowrap cursor-pointer transition ${UI.corpusTopicFilter === tp.id ? "bg-[var(--lt-wood)] text-white" : "bg-[var(--lt-surface)] border border-[var(--lt-border)] text-[var(--lt-muted)] hover:text-[var(--lt-ink)]"}">
+                  ${esc(tp.label)}
+                </button>
+              `).join("")}
+            </div>
+            <span class="text-xs text-[var(--lt-muted)]">当前匹配 <strong class="text-[var(--lt-ink)]">${totalMatched}</strong> 条标注语料</span>
+          </div>
+
           <!-- Corpus Stream Cards -->
           <div class="space-y-3.5">
-            ${filtered.map(item => renderCorpusCard(item)).join("")}
+            ${visibleCorpus.length > 0
+              ? visibleCorpus.map(item => renderCorpusCard(item)).join("")
+              : `<div class="lt-card rounded-2xl p-8 text-center text-sm text-[var(--lt-muted)]">当前筛选条件下暂无语料，试试切换「全部语料」或「全部场景」。</div>`}
           </div>
+
+          ${remainingCount > 0 ? `
+            <div class="text-center pt-2">
+              <button id="btn-corpus-load-more" class="px-5 py-2.5 rounded-xl border border-[var(--lt-border-strong)] bg-[var(--lt-surface)] hover:border-[var(--lt-forest)] text-xs sm:text-sm font-semibold text-[var(--lt-ink)] cursor-pointer transition">
+                加载更多语料（还剩 ${remainingCount} 条）
+              </button>
+            </div>
+          ` : ""}
         </div>
       `;
     }
@@ -2634,7 +2682,19 @@
       }
       if (target.dataset.corpusScope) {
         STATE.corpusScope = target.dataset.corpusScope;
+        UI.corpusLimit = 20;
         saveState();
+        render();
+        return;
+      }
+      if (target.dataset.corpusTopic) {
+        UI.corpusTopicFilter = target.dataset.corpusTopic;
+        UI.corpusLimit = 20;
+        render();
+        return;
+      }
+      if (target.id === "btn-corpus-load-more") {
+        UI.corpusLimit += 25;
         render();
         return;
       }

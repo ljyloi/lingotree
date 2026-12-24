@@ -1,10 +1,12 @@
-const CACHE_NAME = "lingotree-pwa-v2";
+const CACHE_NAME = "lingotree-pwa-v3";
 const PRECACHE_ASSETS = [
   "./",
   "./index.html",
   "./styles.css",
   "./data-ja.js",
   "./data-ja-lessons.js",
+  "./data-ja-ext.js",
+  "./data-ja-corpus-ext.js",
   "./data-es.js",
   "./app.js",
   "./manifest.json",
