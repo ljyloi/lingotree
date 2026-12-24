@@ -204,7 +204,8 @@
       return {
         nodeProgress: progress,
         leaves: [],
-        customCorpus: []
+        customCorpus: [],
+        importedPacks: []
       };
     }
 
@@ -218,6 +219,7 @@
             if (!parsed.langs) parsed.langs = {};
             if (!parsed.langs[langId]) parsed.langs[langId] = createDefaultLangState(langId);
             const defaultLs = createDefaultLangState(langId);
+            if (!Array.isArray(parsed.langs[langId].importedPacks)) parsed.langs[langId].importedPacks = [];
             Object.keys(defaultLs.nodeProgress).forEach((nid) => {
               if (!parsed.langs[langId].nodeProgress[nid]) {
                 parsed.langs[langId].nodeProgress[nid] = defaultLs.nodeProgress[nid];
@@ -280,6 +282,11 @@
       lessonModalNodeId: null,
       corpusTopicFilter: "all",
       corpusLimit: 20,
+      corpusPackFilter: null,
+      importRawText: "",
+      importPreview: null,
+      importError: "",
+      importAlsoGraft: false,
       checkpointAnswers: {}
     };
 
@@ -1141,7 +1148,9 @@
         if (filtered.length === 0) filtered = allCorpus.slice(0, 6);
       }
 
-      if (UI.corpusTopicFilter && UI.corpusTopicFilter !== "all") {
+      if (UI.corpusPackFilter) {
+        filtered = allCorpus.filter(c => c.packId === UI.corpusPackFilter);
+      } else if (UI.corpusTopicFilter && UI.corpusTopicFilter !== "all") {
         filtered = filtered.filter(c => (c.topicTags || []).includes(UI.corpusTopicFilter));
       }
       const totalMatched = filtered.length;
@@ -1156,7 +1165,8 @@
             { id: "travel", label: "交通出行" },
             { id: "anime", label: "动漫口语" },
             { id: "work", label: "职场敬语" },
-            { id: "n1", label: "N1 社论" }
+            { id: "n1", label: "N1 社论" },
+            { id: "imported", label: "📥 Agent 导入" }
           ]
         : [{ id: "all", label: "全部场景" }];
 
@@ -1182,6 +1192,15 @@
                   <span data-clear-node-filter class="opacity-80 hover:opacity-100 ml-0.5">✕</span>
                 </button>
               ` : ""}
+              ${UI.corpusPackFilter ? (() => {
+                const imp = (ls.importedPacks || []).find(p => p.id === UI.corpusPackFilter);
+                return imp ? `
+                  <button data-clear-pack-filter class="px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer transition flex items-center gap-1.5 bg-[var(--lt-indigo)] text-white">
+                    <span>📦 专题包：${esc(imp.title)}</span>
+                    <span class="opacity-80 hover:opacity-100 ml-0.5">✕</span>
+                  </button>
+                ` : "";
+              })() : ""}
             </div>
 
             <!-- Reading Mode + Speech Speed -->
@@ -1285,7 +1304,7 @@
                   主干：${esc(targetNode.title)}
                 </button>
               ` : ""}
-              ${item.source === "ai_generated" ? `<span class="text-xs px-2 py-0.5 rounded-md bg-[var(--lt-indigo-soft)] text-[var(--lt-indigo)] font-medium">工坊生成</span>` : ""}
+              ${item.source === "agent_imported" ? `<span class="text-xs px-2 py-0.5 rounded-md bg-[var(--lt-indigo-soft)] text-[var(--lt-indigo)] font-semibold">📦 ${esc(item.packTitle || "Agent 导入")}</span>` : item.source === "ai_generated" ? `<span class="text-xs px-2 py-0.5 rounded-md bg-[var(--lt-indigo-soft)] text-[var(--lt-indigo)] font-medium">工坊生成</span>` : ""}
             </div>
 
             <!-- Audio Controls -->
@@ -1808,106 +1827,105 @@
     }
 
     // =========================================================================
-    // 10. TAB 4: AI & OFFLINE TREE-CONSTRAINED STUDIO + MICRO-ROLEPLAY
+    // 10. TAB 4: EXTERNAL AGENT CORPUS IMPORT CENTER + MICRO-ROLEPLAY
     // =========================================================================
-    function buildTreeConstrainedPrompt(targetNodeId, topicText) {
-      const pack = getPack();
+    function commitAgentImport() {
+      const preview = UI.importPreview;
+      if (!preview || !preview.items.length) return;
       const ls = getLangState();
-      const allowed = pack.nodes
-        .filter(n => ["growing", "mastered"].includes(ls.nodeProgress[n.id]?.status))
-        .map(n => `${n.id}(${n.title}: ${n.shortFormula})`);
-      const target = pack.nodes.find(n => n.id === targetNodeId) || pack.nodes[0];
+      const titleInput = document.getElementById("import-pack-title");
+      const finalTitle = (titleInput && titleInput.value.trim()) || preview.packTitle;
 
-      return [
-        `You are the LingoTree i+1 Corpus Generator for ${pack.name} (${pack.id}).`,
-        `STRICT GRAMMAR CONSTRAINT: Only use grammar structures from ALLOWED_NODES plus TARGET_NODE.`,
-        `ALLOWED_NODES: ${allowed.length > 0 ? allowed.join(", ") : "Absolute beginner basic greeting only"}`,
-        `TARGET_NODE (must appear naturally 2-3 times): ${target.id} - ${target.title} (${target.shortFormula})`,
-        `TOPIC: ${topicText}`,
-        `NEW_VOCAB_BUDGET: At most 1-2 new high-frequency words per sentence (true i+1).`,
-        `OUTPUT FORMAT: Return a JSON array of 2 objects with fields: text, translation, literalGloss, tokens[{surface, reading, lemma, pos, meaning, morphologyChain, linkedNodeIds, isTargetFocus}].`
-      ].join("\n");
+      const finalItems = preview.items.map(it => ({ ...it, packTitle: finalTitle }));
+      ls.customCorpus = [...finalItems, ...(ls.customCorpus || [])];
+      ls.importedPacks = [
+        {
+          id: preview.packId,
+          title: finalTitle,
+          count: finalItems.length,
+          matchedNodeIds: preview.matchedNodeIds,
+          createdAt: new Date().toISOString()
+        },
+        ...(ls.importedPacks || [])
+      ];
+
+      let graftedCount = 0;
+      if (UI.importAlsoGraft && preview.focusLeaves.length > 0) {
+        const existingLeaves = new Set((ls.leaves || []).map(l => l.chunkText));
+        preview.focusLeaves.forEach((fl) => {
+          if (!existingLeaves.has(fl.chunkText)) {
+            existingLeaves.add(fl.chunkText);
+            ls.leaves.unshift({
+              id: "leaf-" + Date.now() + "-" + Math.random().toString(36).slice(2, 6),
+              langId: STATE.activeLang,
+              attachedNodeId: fl.attachedNodeId,
+              chunkText: fl.chunkText,
+              reading: fl.reading,
+              meaning: fl.meaning,
+              sourceCorpusId: fl.sourceCorpusId,
+              fsrs: FSRS.createInitialState()
+            });
+            graftedCount += 1;
+          }
+        });
+      }
+
+      const importedPackId = preview.packId;
+      UI.importPreview = null;
+      UI.importRawText = "";
+      UI.importError = "";
+      UI.corpusPackFilter = importedPackId;
+      STATE.activeTab = "corpus";
+      saveState();
+      showToast(`成功导入「${finalTitle}」（${finalItems.length} 条语料${graftedCount > 0 ? ` + ${graftedCount} 片树叶` : ""}）！`, "success");
+      render();
     }
 
-    async function runStudioGeneration(customTopic) {
-      const pack = getPack();
-      const targetNodeId = UI.studioTargetNode || STATE.selectedNodeId || pack.nodes[0].id;
-      const topicLabel = (customTopic || "").trim() || UI.studioTopic;
+    function exportImportedPack(packId) {
+      const ls = getLangState();
+      const meta = (ls.importedPacks || []).find(p => p.id === packId);
+      const items = (ls.customCorpus || []).filter(c => c.packId === packId);
+      if (!meta || items.length === 0) return;
+      const payload = {
+        format: "lingotree-corpus-v1",
+        langId: STATE.activeLang,
+        packTitle: meta.title,
+        topicTag: "imported",
+        items: items.map(it => ({
+          targetNodeId: it.targetNodeId,
+          level: it.level,
+          translation: it.translation,
+          literalGloss: it.literalGloss,
+          ...(it.clozeIndex !== undefined && it.tokens[it.clozeIndex] ? { clozeSurface: it.tokens[it.clozeIndex].surface, distractors: it.distractors } : {}),
+          tokens: it.tokens
+        }))
+      };
+      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `lingotree-pack-${packId}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+      showToast("已导出专题语料包 JSON，可分享给朋友直接导入", "success");
+    }
 
-      // If user configured their own local Gemini API key, call live Gemini API!
-      if (STATE.geminiApiKey && STATE.geminiApiKey.trim().length > 10) {
-        UI.studioLoading = true;
-        render();
-        try {
-          const prompt = buildTreeConstrainedPrompt(targetNodeId, topicLabel);
-          const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(STATE.geminiApiKey.trim())}`;
-          const resp = await fetch(url, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              contents: [{ parts: [{ text: prompt }] }],
-              generationConfig: { responseMimeType: "application/json" }
-            })
-          });
-          if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-          const data = await resp.json();
-          const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text || "[]";
-          const arr = JSON.parse(rawText);
-          if (Array.isArray(arr) && arr.length > 0) {
-            UI.studioGenerated = arr.map((item, idx) => ({
-              id: `ai-${Date.now()}-${idx}`,
-              source: "ai_generated",
-              targetNodeId,
-              requiredNodeIds: [targetNodeId],
-              level: (pack.nodes.find(n => n.id === targetNodeId)?.level) || "i+1",
-              topicTags: ["custom"],
-              text: item.text || "",
-              translation: item.translation || "",
-              literalGloss: item.literalGloss || "",
-              tokens: Array.isArray(item.tokens) ? item.tokens : []
-            }));
-            UI.studioLoading = false;
-            showToast("Gemini 实时受控 i+1 语料已生成！", "success");
-            render();
-            return;
-          }
-        } catch (err) {
-          UI.studioLoading = false;
-          showToast(`在线 API 调用失败（已自动回退离线合成）：${err.message}`, "warn");
-        }
-      }
-
-      // Self-Contained Offline Synthesizer
-      const langTemplates = STUDIO_TEMPLATES[STATE.activeLang] || {};
-      const tpl = langTemplates[UI.studioTopic] || Object.values(langTemplates)[0];
-      const targetNode = pack.nodes.find(n => n.id === targetNodeId);
-      if (tpl) {
-        UI.studioGenerated = tpl.items.map((item, idx) => ({
-          ...item,
-          id: `offline-${Date.now()}-${idx}`,
-          source: "ai_generated",
-          targetNodeId,
-          requiredNodeIds: [targetNodeId],
-          level: targetNode ? targetNode.level : "i+1",
-          topicTags: [UI.studioTopic]
-        }));
-        showToast(`已按当前语言树状态合成「${tpl.title}」`, "success");
-      }
+    function deleteImportedPack(packId) {
+      const ls = getLangState();
+      ls.importedPacks = (ls.importedPacks || []).filter(p => p.id !== packId);
+      ls.customCorpus = (ls.customCorpus || []).filter(c => c.packId !== packId);
+      if (UI.corpusPackFilter === packId) UI.corpusPackFilter = null;
+      saveState();
+      showToast("已删除该导入语料包", "info");
       render();
     }
 
     function renderStudioTab() {
       const pack = getPack();
       const ls = getLangState();
-      const targetNodeId = UI.studioTargetNode || STATE.selectedNodeId || pack.nodes[0].id;
-      const litCount = pack.nodes.filter(n => ["growing", "mastered"].includes(ls.nodeProgress[n.id]?.status)).length;
-      const topics = STATE.activeLang === "ja"
-        ? [
-            { id: "cafe", label: "东京小巷咖啡馆" },
-            { id: "travel", label: "山手线电车出行" },
-            { id: "n1_editorial", label: "N1 社论长难句透视" }
-          ]
-        : [{ id: "cafe", label: "马德里街头咖啡馆" }];
+      const focusNodeId = UI.studioTargetNode || "auto";
+      const agentPrompt = window.LingoTreeImport.buildExternalAgentPrompt(pack, ls, focusNodeId);
+      const importedPacks = ls.importedPacks || [];
 
       const activeRp = (pack.roleplays || []).find(r => r.id === UI.roleplayId) || (pack.roleplays || [])[0];
       if (activeRp && UI.roleplayId !== activeRp.id) {
@@ -1915,98 +1933,170 @@
         UI.roleplayStep = 0;
         UI.roleplayHistory = [{ role: "ai", text: activeRp.turns[0].aiText, reading: activeRp.turns[0].aiReading, zh: activeRp.turns[0].aiZh }];
       }
-
       const currentTurn = activeRp ? activeRp.turns[Math.min(UI.roleplayStep, activeRp.turns.length - 1)] : null;
-      const promptPreview = buildTreeConstrainedPrompt(targetNodeId, UI.studioTopic);
 
       return `
         <div class="grid grid-cols-1 lg:grid-cols-12 gap-4 lt-fade-in">
-          <!-- Left: Tree-Constrained i+1 Corpus Generator -->
-          <section class="lg:col-span-6 space-y-4">
+          <!-- Left: External Agent Corpus Import Center -->
+          <section class="lg:col-span-7 space-y-4">
             <div class="lt-card rounded-2xl p-4 sm:p-5 space-y-4">
               <div class="flex items-start justify-between gap-2">
                 <div>
-                  <h2 class="text-base font-bold text-[var(--lt-ink)]">受控 i+1 语料工坊</h2>
-                  <p class="text-xs text-[var(--lt-muted)] mt-0.5">
-                    严格锁定你已点亮的 <strong>${litCount}</strong> 个主干节点，杜绝超纲语法。
+                  <h2 class="text-base font-bold text-[var(--lt-ink)]">📥 外部 Agent 语料包导入中心</h2>
+                  <p class="text-xs text-[var(--lt-muted)] mt-0.5 leading-relaxed">
+                    零 API Key 依赖：把你想学的动漫台词、新闻、播客或兴趣主题交给任意外部 Agent（ChatGPT / Claude / Gemini / Antigravity）按协议拆解，再把结果粘贴或上传到此处，直接接入听读与 FSRS 神经强化。
                   </p>
                 </div>
-                <span class="px-2 py-0.5 rounded-full text-xs font-medium ${STATE.geminiApiKey ? "bg-[var(--lt-leaf-soft)] text-[var(--lt-forest)]" : "bg-[var(--lt-wood-soft)] text-[var(--lt-wood)]"}">
-                  ${STATE.geminiApiKey ? "实时 Gemini 模式" : "自包含离线模式"}
-                </span>
+                <span class="px-2 py-0.5 rounded-full text-xs font-semibold bg-[var(--lt-leaf-soft)] text-[var(--lt-forest)] shrink-0">协议 v1</span>
               </div>
 
-              <div class="space-y-3">
-                <div>
-                  <label class="block text-xs font-semibold text-[var(--lt-muted)] mb-1">1. 选择本次重点强化的主干节点</label>
-                  <select id="studio-node-select" class="w-full text-xs sm:text-sm rounded-xl border border-[var(--lt-border-strong)] bg-[var(--lt-surface)] px-3 py-2">
+              <!-- Step 1: Copy Agent Prompt -->
+              <div class="p-3.5 rounded-xl bg-[var(--lt-surface-tint)] border border-[var(--lt-border)] space-y-2.5">
+                <div class="flex items-center justify-between gap-2 flex-wrap">
+                  <span class="text-xs font-bold text-[var(--lt-forest)]">第一步 · 复制给外部 Agent 的标准拆解 Prompt</span>
+                  <span class="text-xs text-[var(--lt-subtle)]">已自动嵌入 ${pack.nodes.length} 个${esc(pack.name)}节点 ID</span>
+                </div>
+                <div class="flex flex-col sm:flex-row gap-2">
+                  <select id="studio-node-select" class="flex-1 text-xs rounded-xl border border-[var(--lt-border-strong)] bg-[var(--lt-surface)] px-2.5 py-2">
+                    <option value="auto" ${focusNodeId === "auto" ? "selected" : ""}>自动匹配最相关的语言树主干（推荐）</option>
                     ${pack.nodes.map(n => `
-                      <option value="${n.id}" ${n.id === targetNodeId ? "selected" : ""}>[${n.level}] ${esc(n.title)} — ${esc(n.shortFormula)}</option>
+                      <option value="${n.id}" ${n.id === focusNodeId ? "selected" : ""}>指定聚焦：[${n.level}] ${esc(n.title)}</option>
                     `).join("")}
                   </select>
-                </div>
-
-                <div>
-                  <label class="block text-xs font-semibold text-[var(--lt-muted)] mb-1">2. 选择语料主题（或输入自定义兴趣话题）</label>
-                  <div class="flex flex-wrap gap-1.5 mb-2">
-                    ${topics.map(t => `
-                      <button data-studio-topic="${t.id}" class="px-3 py-1 rounded-lg text-xs font-medium cursor-pointer transition ${UI.studioTopic === t.id ? "bg-[var(--lt-forest)] text-white" : "bg-[var(--lt-bg-warm)] text-[var(--lt-muted)] hover:text-[var(--lt-ink)]"}">
-                        ${esc(t.label)}
-                      </button>
-                    `).join("")}
-                  </div>
-                  <input id="studio-custom-topic" type="text" placeholder="可选：输入任意话题（接入本地 Gemini Key 后可无限实时生成）" class="w-full text-xs sm:text-sm rounded-xl border border-[var(--lt-border-strong)] bg-[var(--lt-surface)] px-3 py-2 focus:outline-none focus:ring-2 focus:ring-[var(--lt-forest)]/30" />
-                </div>
-
-                <div class="flex items-center gap-2">
-                  <button id="btn-studio-generate" ${UI.studioLoading ? "disabled" : ""} class="lt-btn-primary flex-1 py-2.5 px-4 rounded-xl text-xs sm:text-sm font-semibold cursor-pointer">
-                    ${UI.studioLoading ? "正在按你的语言树生成中…" : "生成受控 i+1 语料"}
-                  </button>
-                  <button id="btn-copy-prompt" class="px-3 py-2.5 rounded-xl border border-[var(--lt-border-strong)] bg-[var(--lt-surface)] hover:bg-[var(--lt-bg-warm)] text-xs font-medium text-[var(--lt-muted)] cursor-pointer" title="复制受控 Prompt 到任意外部 AI">
-                    复制 Prompt
+                  <button id="btn-copy-prompt" class="lt-btn-primary px-4 py-2 rounded-xl text-xs font-semibold cursor-pointer shrink-0">
+                    📋 复制 Agent Prompt
                   </button>
                 </div>
+                <details class="text-xs">
+                  <summary class="text-[var(--lt-muted)] cursor-pointer select-none hover:text-[var(--lt-ink)]">展开查看完整 Prompt 与 JSON Schema 规范</summary>
+                  <pre class="mt-2 p-2.5 rounded-lg bg-[var(--lt-bg-warm)] text-[var(--lt-ink)] whitespace-pre-wrap font-mono text-xs max-h-56 overflow-y-auto lt-scroll">${esc(agentPrompt)}</pre>
+                </details>
               </div>
 
-              <!-- Collapsible Live Prompt + Optional BYO Gemini Key -->
-              <details class="rounded-xl bg-[var(--lt-surface-tint)] border border-[var(--lt-border)] p-3 text-xs">
-                <summary class="font-semibold text-[var(--lt-muted)] cursor-pointer select-none">查看 Tree-Constrained Prompt 与可选本地 API Key</summary>
-                <pre class="mt-2 p-2.5 rounded-lg bg-[var(--lt-bg-warm)] text-[var(--lt-ink)] whitespace-pre-wrap font-mono text-xs overflow-x-auto">${esc(promptPreview)}</pre>
-                <div class="mt-3 pt-2.5 border-t border-[var(--lt-border)] space-y-1.5">
-                  <label class="block text-xs font-medium text-[var(--lt-muted)]">可选：本地填入 Gemini API Key（仅保存在你当前浏览器，不上传任何服务器）</label>
-                  <div class="flex gap-2">
-                    <input id="input-gemini-key" type="password" value="${esc(STATE.geminiApiKey || "")}" placeholder="AIza..." class="flex-1 text-xs rounded-lg border border-[var(--lt-border-strong)] bg-[var(--lt-surface)] px-2.5 py-1.5" />
-                    <button id="btn-save-gemini-key" class="px-3 py-1.5 rounded-lg bg-[var(--lt-wood)] text-white text-xs font-semibold cursor-pointer">保存</button>
+              <!-- Step 2: Paste or Upload Agent Output -->
+              <div class="space-y-2.5">
+                <div class="flex items-center justify-between gap-2 flex-wrap">
+                  <label for="agent-import-input" class="text-xs font-bold text-[var(--lt-ink)]">第二步 · 粘贴外部 Agent 回复（自动提取 JSON）或上传 .json</label>
+                  <button id="btn-fill-sample-import" class="text-xs font-semibold text-[var(--lt-wood)] hover:underline cursor-pointer">
+                    ✨ 填入示例包试跑
+                  </button>
+                </div>
+                <textarea
+                  id="agent-import-input"
+                  rows="6"
+                  placeholder="可直接整段粘贴外部 Agent 返回的 Markdown 或 JSON（系统会自动识别并剥离代码块标记），校验后导入…"
+                  class="w-full text-xs font-mono rounded-xl border border-[var(--lt-border-strong)] bg-[var(--lt-surface)] p-3 focus:outline-none focus:ring-2 focus:ring-[var(--lt-forest)]/30 lt-scroll"
+                >${esc(UI.importRawText)}</textarea>
+
+                <div class="flex flex-wrap items-center gap-2">
+                  <button id="btn-parse-import" class="lt-btn-primary px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold cursor-pointer">
+                    🔍 校验并预览导入
+                  </button>
+                  <label class="px-3.5 py-2 rounded-xl border border-[var(--lt-border-strong)] bg-[var(--lt-surface)] hover:bg-[var(--lt-bg-warm)] text-xs font-semibold text-[var(--lt-ink)] cursor-pointer">
+                    📂 上传 .json 文件
+                    <input id="input-import-pack-file" type="file" accept=".json,.txt,application/json" class="hidden" />
+                  </label>
+                  ${UI.importRawText ? `
+                    <button id="btn-clear-import" class="px-3 py-2 rounded-xl text-xs text-[var(--lt-muted)] hover:text-[var(--lt-ink)] cursor-pointer ml-auto">清空</button>
+                  ` : ""}
+                </div>
+
+                ${UI.importError ? `
+                  <div class="p-3 rounded-xl bg-[var(--lt-rose-soft)] border border-[var(--lt-rose)]/30 text-xs text-[var(--lt-rose)] font-medium">
+                    ⚠️ ${esc(UI.importError)}
+                  </div>
+                ` : ""}
+              </div>
+
+              <!-- Step 3: Live Validation Preview Card -->
+              ${UI.importPreview ? `
+                <div class="p-4 rounded-2xl bg-[var(--lt-leaf-soft)]/50 border border-[var(--lt-forest)]/30 space-y-3 lt-fade-in">
+                  <div class="flex items-center justify-between gap-2 flex-wrap">
+                    <span class="text-xs font-bold text-[var(--lt-forest)]">✓ 校验通过！准备导入 ${UI.importPreview.items.length} 条语料</span>
+                    <span class="text-xs text-[var(--lt-muted)]">含 ${UI.importPreview.clozeReadyCount} 道挖空题${UI.importPreview.duplicateSkipped > 0 ? ` · 已跳过 ${UI.importPreview.duplicateSkipped} 条重复` : ""}</span>
+                  </div>
+                  ${UI.importPreview.langWarning ? `<div class="text-xs text-[var(--lt-amber)] font-medium">${esc(UI.importPreview.langWarning)}</div>` : ""}
+
+                  <div>
+                    <label class="block text-xs font-semibold text-[var(--lt-muted)] mb-1">专题包名称（可自定义修改）</label>
+                    <input id="import-pack-title" type="text" value="${esc(UI.importPreview.packTitle)}" class="w-full text-xs sm:text-sm font-semibold rounded-xl border border-[var(--lt-border-strong)] bg-[var(--lt-surface)] px-3 py-1.5" />
+                  </div>
+
+                  <div class="flex items-center gap-1.5 flex-wrap text-xs">
+                    <span class="text-[var(--lt-muted)] font-medium">命中主干：</span>
+                    ${UI.importPreview.matchedNodeIds.map(nid => {
+                      const n = pack.nodes.find(x => x.id === nid);
+                      return n ? `<span class="px-2 py-0.5 rounded-full bg-[var(--lt-surface)] border border-[var(--lt-forest)]/25 text-[var(--lt-forest)] font-medium">🌳 ${esc(n.title)}</span>` : "";
+                    }).join("")}
+                  </div>
+
+                  <div class="space-y-1.5">
+                    ${UI.importPreview.items.slice(0, 2).map(it => `
+                      <div class="p-2.5 rounded-xl bg-[var(--lt-surface)] border border-[var(--lt-border)] text-xs space-y-0.5">
+                        <div class="lt-jp font-bold text-[var(--lt-ink)]" style="line-height:1.8;">
+                          ${it.tokens.map(t => renderRubyText(t.surface, t.reading, pack.profile.defaultRubyVisible)).join(pack.profile.hasWordSpaces ? " " : "")}
+                        </div>
+                        <div class="text-[var(--lt-muted)]">${esc(it.translation)}</div>
+                      </div>
+                    `).join("")}
+                    ${UI.importPreview.items.length > 2 ? `<div class="text-xs text-[var(--lt-muted)] text-center">…以及其余 ${UI.importPreview.items.length - 2} 条语料</div>` : ""}
+                  </div>
+
+                  ${UI.importPreview.focusLeaves.length > 0 ? `
+                    <label class="flex items-center gap-2 text-xs text-[var(--lt-ink)] cursor-pointer select-none">
+                      <input id="chk-import-graft" type="checkbox" ${UI.importAlsoGraft ? "checked" : ""} class="rounded accent-[var(--lt-forest)]" />
+                      <span>同时将标注的 <strong>${UI.importPreview.focusLeaves.length}</strong> 个重点语块一键嫁接为个人树叶（进 FSRS 复习）</span>
+                    </label>
+                  ` : ""}
+
+                  <div class="flex items-center gap-2 pt-1">
+                    <button id="btn-commit-import" class="lt-btn-primary flex-1 py-2.5 px-4 rounded-xl text-xs sm:text-sm font-bold cursor-pointer">
+                      ✅ 确认导入到我的语料流
+                    </button>
+                    <button id="btn-cancel-import-preview" class="px-3.5 py-2.5 rounded-xl border border-[var(--lt-border-strong)] bg-[var(--lt-surface)] text-xs font-medium text-[var(--lt-muted)] cursor-pointer">
+                      取消
+                    </button>
                   </div>
                 </div>
-              </details>
+              ` : ""}
             </div>
 
-            <!-- Generated Output Cards -->
-            ${UI.studioGenerated.length > 0 ? `
-              <div class="space-y-3">
-                <div class="flex items-center justify-between px-1">
-                  <span class="text-xs font-bold text-[var(--lt-forest)]">生成结果（可点按词块拆解并保存到语料流）</span>
-                  <button id="btn-save-studio-corpus" class="text-xs font-semibold px-3 py-1 rounded-lg bg-[var(--lt-leaf-soft)] text-[var(--lt-forest)] hover:bg-[var(--lt-forest)] hover:text-white transition cursor-pointer">
-                    + 存入我的语料流
-                  </button>
-                </div>
-                ${UI.studioGenerated.map(item => renderCorpusCard(item)).join("")}
+            <!-- Imported Topic Packs Manager -->
+            <div class="lt-card rounded-2xl p-4 sm:p-5 space-y-3">
+              <div class="flex items-center justify-between gap-2 flex-wrap">
+                <h3 class="text-sm font-bold text-[var(--lt-ink)]">📦 我的已导入专题语料包（${importedPacks.length}）</h3>
+                <span class="text-xs text-[var(--lt-muted)]">全部自动参与对应主干的 FSRS 动态换句复习</span>
               </div>
-            ` : ""}
+              ${importedPacks.length === 0 ? `
+                <p class="text-xs text-[var(--lt-subtle)] py-1">还没有导入过外部专题包。点上方「✨ 填入示例包试跑」即可 3 秒体验完整导入闭环。</p>
+              ` : `
+                <div class="space-y-2">
+                  ${importedPacks.map(ip => `
+                    <div class="p-3 rounded-xl bg-[var(--lt-surface-tint)] border border-[var(--lt-border)] flex flex-wrap items-center justify-between gap-2">
+                      <div class="min-w-0">
+                        <div class="text-sm font-bold text-[var(--lt-ink)] truncate">${esc(ip.title)}</div>
+                        <div class="text-xs text-[var(--lt-muted)] mt-0.5">${ip.count} 条语料 · 关联 ${(ip.matchedNodeIds || []).length} 个树主干</div>
+                      </div>
+                      <div class="flex items-center gap-1.5 shrink-0">
+                        <button data-open-imported-pack="${ip.id}" class="px-2.5 py-1 rounded-lg bg-[var(--lt-leaf-soft)] text-[var(--lt-forest)] hover:bg-[var(--lt-forest)] hover:text-white text-xs font-semibold transition cursor-pointer">去精读 →</button>
+                        <button data-export-imported-pack="${ip.id}" class="px-2.5 py-1 rounded-lg bg-[var(--lt-surface)] border border-[var(--lt-border-strong)] text-xs text-[var(--lt-muted)] hover:text-[var(--lt-ink)] cursor-pointer">导出</button>
+                        <button data-delete-imported-pack="${ip.id}" class="px-2 py-1 rounded-lg bg-[var(--lt-surface)] border border-[var(--lt-border-strong)] text-xs text-[var(--lt-rose)] cursor-pointer" title="删除">✕</button>
+                      </div>
+                    </div>
+                  `).join("")}
+                </div>
+              `}
+            </div>
           </section>
 
-          <!-- Right: Targeted Micro-Roleplay with Native Recast -->
-          <section class="lg:col-span-6">
+          <!-- Right: Targeted Micro-Roleplay -->
+          <section class="lg:col-span-5">
             <div class="lt-card rounded-2xl p-4 sm:p-5 space-y-4">
-              <div class="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <h2 class="text-base font-bold text-[var(--lt-ink)]">节点靶向微对话（带地道重塑）</h2>
-                  <p class="text-xs text-[var(--lt-muted)] mt-0.5">在真实情景里主动提取主干句型，AI 给出母语级语块重塑而非红叉纠错。</p>
-                </div>
+              <div>
+                <h2 class="text-base font-bold text-[var(--lt-ink)]">💬 节点靶向微对话（带地道重塑）</h2>
+                <p class="text-xs text-[var(--lt-muted)] mt-0.5">在情景对话里主动提取刚学的主干句型，获得母语级语块重塑建议。</p>
               </div>
 
-              <!-- Scenario Selector -->
               <div class="flex flex-wrap gap-1.5">
                 ${(pack.roleplays || []).map(rp => `
                   <button data-select-rp="${rp.id}" class="px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer transition ${activeRp && activeRp.id === rp.id ? "bg-[var(--lt-wood)] text-white" : "bg-[var(--lt-bg-warm)] text-[var(--lt-muted)] hover:text-[var(--lt-ink)]"}">
@@ -2020,7 +2110,6 @@
                   <strong>场景：</strong>${esc(activeRp.scene)}
                 </div>
 
-                <!-- Chat History -->
                 <div class="space-y-3 max-h-[380px] overflow-y-auto lt-scroll pr-1">
                   ${UI.roleplayHistory.map(msg => {
                     if (msg.role === "ai") {
@@ -2047,7 +2136,6 @@
                         </div>
                       `;
                     }
-                    // Native Recast Coach Feedback
                     return `
                       <div class="p-3 rounded-xl bg-[var(--lt-leaf-soft)]/70 border border-[var(--lt-forest)]/25 space-y-2 lt-fade-in">
                         <div class="text-xs font-bold text-[var(--lt-forest)]">✨ 地道语块重塑（Recast）</div>
@@ -2071,7 +2159,6 @@
                   }).join("")}
                 </div>
 
-                <!-- Guided Reply Options + Free Text Input -->
                 <div class="pt-3 border-t border-[var(--lt-border)] space-y-2.5">
                   ${currentTurn && UI.roleplayStep < activeRp.turns.length ? `
                     <div class="text-xs font-semibold text-[var(--lt-muted)]">快捷主干回应（点选直接演练）：</div>
@@ -2091,7 +2178,7 @@
                   `}
 
                   <form id="rp-free-form" class="flex gap-2">
-                    <input id="rp-free-input" type="text" placeholder="也可以直接输入你自己的句子试着回复…" class="flex-1 text-xs sm:text-sm rounded-xl border border-[var(--lt-border-strong)] bg-[var(--lt-surface)] px-3 py-2 focus:outline-none focus:ring-2 focus:ring-[var(--lt-forest)]/30" />
+                    <input id="rp-free-input" type="text" placeholder="输入你自己的句子试着回复…" class="flex-1 text-xs sm:text-sm rounded-xl border border-[var(--lt-border-strong)] bg-[var(--lt-surface)] px-3 py-2 focus:outline-none focus:ring-2 focus:ring-[var(--lt-forest)]/30" />
                     <button type="submit" class="lt-btn-primary px-4 py-2 rounded-xl text-xs font-semibold cursor-pointer">发送</button>
                   </form>
                 </div>
@@ -2464,7 +2551,7 @@
 
     // Global delegated click & change handlers
     document.addEventListener("click", (e) => {
-      const target = e.target.closest("button, [data-dissect-corpus], [data-clear-node-filter], [data-close-modal], [data-close-lesson], [data-close-mobile-sheet]");
+      const target = e.target.closest("button, [data-dissect-corpus], [data-clear-node-filter], [data-close-modal], [data-close-lesson], [data-close-mobile-sheet], [data-clear-pack-filter]");
       if (!target) {
         if (e.target.id === "mobile-node-sheet") {
           UI.mobileDrawerOpen = false;
@@ -2825,42 +2912,78 @@
         return;
       }
 
-      // Studio & Roleplay interactions
-      if (target.dataset.studioTopic) {
-        UI.studioTopic = target.dataset.studioTopic;
+      // External Agent Import Center & Pack Manager interactions
+      if (target.hasAttribute("data-clear-pack-filter")) {
+        UI.corpusPackFilter = null;
+        UI.corpusLimit = 20;
         render();
         return;
       }
-      if (target.id === "btn-studio-generate") {
-        const customInput = document.getElementById("studio-custom-topic");
-        runStudioGeneration(customInput ? customInput.value : "");
-        return;
-      }
       if (target.id === "btn-copy-prompt") {
-        const targetNodeId = UI.studioTargetNode || STATE.selectedNodeId || getPack().nodes[0].id;
-        const prompt = buildTreeConstrainedPrompt(targetNodeId, UI.studioTopic);
+        const prompt = window.LingoTreeImport.buildExternalAgentPrompt(getPack(), getLangState(), UI.studioTargetNode || "auto");
         navigator.clipboard?.writeText(prompt).then(
-          () => showToast("已复制 Tree-Constrained Prompt，可粘贴到任意大模型使用", "success"),
+          () => showToast("已复制外部 Agent 拆解 Prompt！发给任意 AI 后把返回的 JSON 粘回来即可", "success"),
           () => showToast("复制失败，请展开下方 Prompt 手动复制", "warn")
         );
         return;
       }
-      if (target.id === "btn-save-gemini-key") {
-        const inp = document.getElementById("input-gemini-key");
-        STATE.geminiApiKey = inp ? inp.value.trim() : "";
-        saveState();
-        showToast(STATE.geminiApiKey ? "本地 Gemini API Key 已保存，工坊已切为实时生成模式" : "已清除 API Key，恢复自包含离线模式", "success");
+      if (target.id === "btn-fill-sample-import") {
+        UI.importRawText = window.LingoTreeImport.getSamplePayload(STATE.activeLang);
+        UI.importError = "";
+        try {
+          UI.importPreview = window.LingoTreeImport.parseAndValidate(UI.importRawText, getPack(), getAllCorpus(), STATE.selectedNodeId);
+          showToast("已填入示例语料包并校验通过，点「确认导入」即可体验！", "success");
+        } catch (err) {
+          UI.importPreview = null;
+          UI.importError = err.message;
+        }
         render();
         return;
       }
-      if (target.id === "btn-save-studio-corpus") {
-        const ls = getLangState();
-        const existingIds = new Set((ls.customCorpus || []).map(x => x.id));
-        const toAdd = UI.studioGenerated.filter(x => !existingIds.has(x.id));
-        ls.customCorpus = [...toAdd, ...(ls.customCorpus || [])];
-        saveState();
-        showToast(`已将 ${toAdd.length} 条语料存入「i+1 语料流」`, "success");
+      if (target.id === "btn-parse-import") {
+        const ta = document.getElementById("agent-import-input");
+        UI.importRawText = ta ? ta.value : UI.importRawText;
+        UI.importError = "";
+        try {
+          UI.importPreview = window.LingoTreeImport.parseAndValidate(UI.importRawText, getPack(), getAllCorpus(), STATE.selectedNodeId);
+          showToast(`校验通过！共识别 ${UI.importPreview.items.length} 条语料`, "success");
+        } catch (err) {
+          UI.importPreview = null;
+          UI.importError = err.message;
+        }
         render();
+        return;
+      }
+      if (target.id === "btn-clear-import") {
+        UI.importRawText = "";
+        UI.importPreview = null;
+        UI.importError = "";
+        render();
+        return;
+      }
+      if (target.id === "btn-cancel-import-preview") {
+        UI.importPreview = null;
+        render();
+        return;
+      }
+      if (target.id === "btn-commit-import") {
+        commitAgentImport();
+        return;
+      }
+      if (target.dataset.openImportedPack) {
+        UI.corpusPackFilter = target.dataset.openImportedPack;
+        UI.corpusLimit = 25;
+        STATE.activeTab = "corpus";
+        saveState();
+        render();
+        return;
+      }
+      if (target.dataset.exportImportedPack) {
+        exportImportedPack(target.dataset.exportImportedPack);
+        return;
+      }
+      if (target.dataset.deleteImportedPack) {
+        deleteImportedPack(target.dataset.deleteImportedPack);
         return;
       }
       if (target.dataset.selectRp) {
@@ -2938,6 +3061,10 @@
         UI.studioGenerated = [];
         UI.roleplayId = null;
         UI.studioTargetNode = null;
+        UI.corpusPackFilter = null;
+        UI.importPreview = null;
+        UI.importRawText = "";
+        UI.importError = "";
         saveState();
         showToast(`已切换语言包：${getPack().name}（同一套通用引擎驱动）`, "info");
         render();
@@ -2954,6 +3081,27 @@
       if (e.target.id === "studio-node-select") {
         UI.studioTargetNode = e.target.value;
         render();
+        return;
+      }
+      if (e.target.id === "chk-import-graft") {
+        UI.importAlsoGraft = e.target.checked;
+        return;
+      }
+      if (e.target.id === "input-import-pack-file" && e.target.files?.[0]) {
+        const reader = new FileReader();
+        reader.onload = () => {
+          UI.importRawText = String(reader.result || "");
+          UI.importError = "";
+          try {
+            UI.importPreview = window.LingoTreeImport.parseAndValidate(UI.importRawText, getPack(), getAllCorpus(), STATE.selectedNodeId);
+            showToast(`文件解析成功！共识别 ${UI.importPreview.items.length} 条语料`, "success");
+          } catch (err) {
+            UI.importPreview = null;
+            UI.importError = err.message;
+          }
+          render();
+        };
+        reader.readAsText(e.target.files[0]);
         return;
       }
       if (e.target.id === "input-import-backup" && e.target.files?.[0]) {
@@ -2975,6 +3123,12 @@
           }
         };
         reader.readAsText(e.target.files[0]);
+      }
+    });
+
+    document.addEventListener("input", (e) => {
+      if (e.target.id === "agent-import-input") {
+        UI.importRawText = e.target.value;
       }
     });
 
