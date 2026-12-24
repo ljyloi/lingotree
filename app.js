@@ -121,15 +121,50 @@
         window.speechSynthesis.onvoiceschanged = load;
       },
 
+      seqActive: false,
+      seqPackId: null,
+
       stop() {
         if (this.loopTimer) {
           clearTimeout(this.loopTimer);
           this.loopTimer = null;
         }
         this.loopId = null;
+        this.seqActive = false;
+        this.seqPackId = null;
         if ("speechSynthesis" in window) {
           window.speechSynthesis.cancel();
         }
+      },
+
+      playSequence(packId, items, locale, onTick, onDone) {
+        if (this.seqActive && this.seqPackId === packId) {
+          this.stop();
+          if (onDone) onDone();
+          return;
+        }
+        this.stop();
+        if (!items || items.length === 0) return;
+        this.seqActive = true;
+        this.seqPackId = packId;
+        let idx = 0;
+
+        const next = () => {
+          if (!this.seqActive || this.seqPackId !== packId || idx >= items.length) {
+            this.seqActive = false;
+            this.seqPackId = null;
+            if (onDone) onDone();
+            return;
+          }
+          const cur = items[idx];
+          if (onTick) onTick(cur.id, idx);
+          this.speak(cur.text, locale, this.rate, () => {
+            if (!this.seqActive || this.seqPackId !== packId) return;
+            idx += 1;
+            this.loopTimer = setTimeout(next, 900);
+          });
+        };
+        next();
       },
 
       speak(text, locale = "ja-JP", rateOverride = null, onEnd = null) {
@@ -287,6 +322,9 @@
       importPreview: null,
       importError: "",
       importAlsoGraft: false,
+      importPromptMode: "lyrics",
+      seqPlayingItemId: null,
+      seqPlayingPackId: null,
       checkpointAnswers: {}
     };
 
@@ -1166,6 +1204,7 @@
             { id: "anime", label: "动漫口语" },
             { id: "work", label: "职场敬语" },
             { id: "n1", label: "N1 社论" },
+            { id: "lyrics", label: "🎵 日语歌词" },
             { id: "imported", label: "📥 Agent 导入" }
           ]
         : [{ id: "all", label: "全部场景" }];
@@ -1238,6 +1277,44 @@
             </p>
           `}
 
+          ${UI.corpusPackFilter ? (() => {
+            const activePackMeta = (ls.importedPacks || []).find(p => p.id === UI.corpusPackFilter);
+            if (!activePackMeta || activePackMeta.packType !== "lyrics") return "";
+            const isSeqPlaying = UI.seqPlayingPackId === activePackMeta.id;
+            return `
+              <div class="lt-card rounded-2xl p-4 sm:p-5 bg-gradient-to-r from-[var(--lt-leaf-soft)]/65 via-[var(--lt-surface)] to-[var(--lt-wood-soft)]/55 border-[var(--lt-forest)]/25 space-y-3 lt-fade-in">
+                <div class="flex flex-wrap items-center justify-between gap-3">
+                  <div class="flex items-center gap-3 min-w-0">
+                    <div class="w-11 h-11 rounded-2xl bg-[var(--lt-forest)] text-white flex items-center justify-center text-xl shrink-0 shadow-sm">🎵</div>
+                    <div class="min-w-0">
+                      <div class="flex items-center gap-2 flex-wrap">
+                        <h2 class="text-base sm:text-lg font-bold text-[var(--lt-ink)] truncate">${esc(activePackMeta.songTitle || activePackMeta.title)}</h2>
+                        <span class="px-2 py-0.5 rounded-full text-xs font-semibold bg-[var(--lt-amber-soft)] text-[var(--lt-amber)]">歌词精学</span>
+                      </div>
+                      <div class="text-xs text-[var(--lt-muted)] mt-0.5">
+                        ${activePackMeta.artist ? `歌手：${esc(activePackMeta.artist)} · ` : ""}共 ${totalMatched} 句乐句 · 配合 ${STATE.speechRate === 0.75 ? "0.75x 慢速" : "1.0x 原速"} 跟读
+                      </div>
+                    </div>
+                  </div>
+                  <div class="flex items-center gap-2 flex-wrap">
+                    <button data-play-song-seq="${activePackMeta.id}" class="${isSeqPlaying ? "bg-[var(--lt-amber)] text-white" : "lt-btn-primary"} px-3.5 py-2 rounded-xl text-xs font-semibold cursor-pointer transition">
+                      ${isSeqPlaying ? "■ 停止整首连读" : "▶ 顺序连读整首歌词"}
+                    </button>
+                    ${activePackMeta.sourceUrl ? `
+                      <a href="${esc(activePackMeta.sourceUrl)}" target="_blank" rel="noopener noreferrer" class="px-3.5 py-2 rounded-xl border border-[var(--lt-border-strong)] bg-[var(--lt-surface)] hover:border-[var(--lt-forest)] text-xs font-semibold text-[var(--lt-ink)] inline-flex items-center gap-1">
+                        <span>🎧 打开原曲听歌 ↗</span>
+                      </a>
+                    ` : `
+                      <button data-edit-song-url="${activePackMeta.id}" class="px-3 py-2 rounded-xl border border-[var(--lt-border-strong)] bg-[var(--lt-surface)] hover:bg-[var(--lt-bg-warm)] text-xs font-medium text-[var(--lt-muted)] cursor-pointer">
+                        🔗 绑定原曲链接
+                      </button>
+                    `}
+                  </div>
+                </div>
+              </div>
+            `;
+          })() : ""}
+
           <!-- Topic Filter Bar + Count -->
           <div class="flex flex-wrap items-center justify-between gap-2">
             <div class="flex items-center gap-1.5 overflow-x-auto lt-scroll pb-0.5">
@@ -1294,10 +1371,11 @@
       }).join("");
 
       return `
-        <article class="lt-card rounded-2xl p-4 sm:p-5 space-y-3">
+        <article class="lt-card rounded-2xl p-4 sm:p-5 space-y-3 ${UI.seqPlayingItemId === item.id ? "ring-2 ring-[var(--lt-forest)] bg-[var(--lt-leaf-soft)]/30" : ""}">
           <!-- Meta Row -->
           <div class="flex flex-wrap items-center justify-between gap-2">
             <div class="flex items-center gap-2 flex-wrap">
+              ${item.section ? `<span class="px-2 py-0.5 rounded-md text-xs font-bold ${String(item.section).includes("サビ") || String(item.section).includes("副歌") ? "bg-[var(--lt-amber-soft)] text-[var(--lt-amber)]" : "bg-[var(--lt-wood-soft)] text-[var(--lt-wood)]"}">🎵 ${esc(item.section)}</span>` : ""}
               <span class="px-2 py-0.5 rounded-md text-xs font-semibold ${levelBadgeClass(item.level || "N5")}">${esc(item.level || "核心")}</span>
               ${targetNode ? `
                 <button data-jump-tree-node="${targetNode.id}" class="text-xs font-medium px-2.5 py-0.5 rounded-md bg-[var(--lt-bg-warm)] text-[var(--lt-wood)] hover:bg-[var(--lt-leaf-soft)] hover:text-[var(--lt-forest)] transition cursor-pointer">
@@ -1336,9 +1414,14 @@
             </div>
             <div class="space-y-1">
               <div class="text-sm text-[var(--lt-muted)]">${esc(item.translation)}</div>
-              ${isXray && item.literalGloss ? `
+              ${item.singingNote ? `
+                <div class="text-xs text-[var(--lt-forest)] bg-[var(--lt-leaf-soft)]/65 border border-[var(--lt-forest)]/15 px-3 py-1.5 rounded-lg">
+                  🎤 <strong>歌词注记：</strong>${esc(item.singingNote)}
+                </div>
+              ` : ""}
+              ${(isXray || item.packType === "lyrics") && item.literalGloss ? `
                 <div class="text-xs text-[var(--lt-wood)] bg-[var(--lt-wood-soft)]/60 px-3 py-1.5 rounded-lg inline-block">
-                  语序直译：${esc(item.literalGloss)}
+                  ${item.packType === "lyrics" ? "语序还原：" : "语序直译："}${esc(item.literalGloss)}
                 </div>
               ` : ""}
             </div>
@@ -1834,14 +1917,22 @@
       if (!preview || !preview.items.length) return;
       const ls = getLangState();
       const titleInput = document.getElementById("import-pack-title");
+      const artistInput = document.getElementById("import-song-artist");
+      const urlInput = document.getElementById("import-song-url");
       const finalTitle = (titleInput && titleInput.value.trim()) || preview.packTitle;
+      const finalArtist = artistInput ? artistInput.value.trim() : (preview.artist || "");
+      const finalUrl = urlInput ? window.LingoTreeImport.sanitizeHttpUrl(urlInput.value) : (preview.sourceUrl || "");
 
       const finalItems = preview.items.map(it => ({ ...it, packTitle: finalTitle }));
       ls.customCorpus = [...finalItems, ...(ls.customCorpus || [])];
       ls.importedPacks = [
         {
           id: preview.packId,
+          packType: preview.packType || "general",
           title: finalTitle,
+          songTitle: preview.songTitle || finalTitle,
+          artist: finalArtist,
+          sourceUrl: finalUrl,
           count: finalItems.length,
           matchedNodeIds: preview.matchedNodeIds,
           createdAt: new Date().toISOString()
@@ -1888,9 +1979,11 @@
       if (!meta || items.length === 0) return;
       const payload = {
         format: "lingotree-corpus-v1",
+        packType: meta.packType || "general",
         langId: STATE.activeLang,
         packTitle: meta.title,
-        topicTag: "imported",
+        ...(meta.packType === "lyrics" ? { songTitle: meta.songTitle || meta.title, artist: meta.artist || "", sourceUrl: meta.sourceUrl || "" } : {}),
+        topicTag: meta.packType === "lyrics" ? "lyrics" : "imported",
         items: items.map(it => ({
           targetNodeId: it.targetNodeId,
           level: it.level,
@@ -1924,7 +2017,8 @@
       const pack = getPack();
       const ls = getLangState();
       const focusNodeId = UI.studioTargetNode || "auto";
-      const agentPrompt = window.LingoTreeImport.buildExternalAgentPrompt(pack, ls, focusNodeId);
+      const promptMode = STATE.activeLang === "ja" ? (UI.importPromptMode || "lyrics") : "general";
+      const agentPrompt = window.LingoTreeImport.buildExternalAgentPrompt(pack, ls, focusNodeId, promptMode);
       const importedPacks = ls.importedPacks || [];
 
       const activeRp = (pack.roleplays || []).find(r => r.id === UI.roleplayId) || (pack.roleplays || [])[0];
@@ -1953,9 +2047,19 @@
               <!-- Step 1: Copy Agent Prompt -->
               <div class="p-3.5 rounded-xl bg-[var(--lt-surface-tint)] border border-[var(--lt-border)] space-y-2.5">
                 <div class="flex items-center justify-between gap-2 flex-wrap">
-                  <span class="text-xs font-bold text-[var(--lt-forest)]">第一步 · 复制给外部 Agent 的标准拆解 Prompt</span>
-                  <span class="text-xs text-[var(--lt-subtle)]">已自动嵌入 ${pack.nodes.length} 个${esc(pack.name)}节点 ID</span>
+                  <span class="text-xs font-bold text-[var(--lt-forest)]">第一步 · 选择场景并复制外部 Agent 拆解 Prompt</span>
+                  <span class="text-xs text-[var(--lt-subtle)]">已嵌入 ${pack.nodes.length} 个${esc(pack.name)}节点 ID</span>
                 </div>
+                ${STATE.activeLang === "ja" ? `
+                  <div class="inline-flex rounded-xl bg-[var(--lt-bg-warm)] p-1 border border-[var(--lt-border)] gap-1">
+                    <button data-import-mode="lyrics" class="px-3 py-1 rounded-lg text-xs font-semibold cursor-pointer transition ${promptMode === "lyrics" ? "bg-[var(--lt-forest)] text-white shadow-xs" : "text-[var(--lt-muted)] hover:text-[var(--lt-ink)]"}">
+                      🎵 日语歌词精学模式
+                    </button>
+                    <button data-import-mode="general" class="px-3 py-1 rounded-lg text-xs font-semibold cursor-pointer transition ${promptMode === "general" ? "bg-[var(--lt-forest)] text-white shadow-xs" : "text-[var(--lt-muted)] hover:text-[var(--lt-ink)]"}">
+                      📄 通用文章 / 台词 / 新闻
+                    </button>
+                  </div>
+                ` : ""}
                 <div class="flex flex-col sm:flex-row gap-2">
                   <select id="studio-node-select" class="flex-1 text-xs rounded-xl border border-[var(--lt-border-strong)] bg-[var(--lt-surface)] px-2.5 py-2">
                     <option value="auto" ${focusNodeId === "auto" ? "selected" : ""}>自动匹配最相关的语言树主干（推荐）</option>
@@ -1978,7 +2082,7 @@
                 <div class="flex items-center justify-between gap-2 flex-wrap">
                   <label for="agent-import-input" class="text-xs font-bold text-[var(--lt-ink)]">第二步 · 粘贴外部 Agent 回复（自动提取 JSON）或上传 .json</label>
                   <button id="btn-fill-sample-import" class="text-xs font-semibold text-[var(--lt-wood)] hover:underline cursor-pointer">
-                    ✨ 填入示例包试跑
+                    ${promptMode === "lyrics" ? "🎵 填入歌词示例包试跑" : "✨ 填入文章示例包试跑"}
                   </button>
                 </div>
                 <textarea
@@ -2017,9 +2121,21 @@
                   </div>
                   ${UI.importPreview.langWarning ? `<div class="text-xs text-[var(--lt-amber)] font-medium">${esc(UI.importPreview.langWarning)}</div>` : ""}
 
-                  <div>
-                    <label class="block text-xs font-semibold text-[var(--lt-muted)] mb-1">专题包名称（可自定义修改）</label>
-                    <input id="import-pack-title" type="text" value="${esc(UI.importPreview.packTitle)}" class="w-full text-xs sm:text-sm font-semibold rounded-xl border border-[var(--lt-border-strong)] bg-[var(--lt-surface)] px-3 py-1.5" />
+                  <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <div class="${UI.importPreview.packType === "lyrics" ? "" : "sm:col-span-2"}">
+                      <label class="block text-xs font-semibold text-[var(--lt-muted)] mb-1">${UI.importPreview.packType === "lyrics" ? "🎵 歌名 / 专题包名称" : "专题包名称（可修改）"}</label>
+                      <input id="import-pack-title" type="text" value="${esc(UI.importPreview.packTitle)}" class="w-full text-xs sm:text-sm font-semibold rounded-xl border border-[var(--lt-border-strong)] bg-[var(--lt-surface)] px-3 py-1.5" />
+                    </div>
+                    ${UI.importPreview.packType === "lyrics" ? `
+                      <div>
+                        <label class="block text-xs font-semibold text-[var(--lt-muted)] mb-1">歌手（可选）</label>
+                        <input id="import-song-artist" type="text" value="${esc(UI.importPreview.artist || "")}" placeholder="如：YOASOBI / 米津玄師" class="w-full text-xs sm:text-sm rounded-xl border border-[var(--lt-border-strong)] bg-[var(--lt-surface)] px-3 py-1.5" />
+                      </div>
+                      <div class="sm:col-span-2">
+                        <label class="block text-xs font-semibold text-[var(--lt-muted)] mb-1">原曲播放链接（可选：Spotify / Apple Music / B站 / YouTube）</label>
+                        <input id="import-song-url" type="url" value="${esc(UI.importPreview.sourceUrl || "")}" placeholder="https://..." class="w-full text-xs rounded-xl border border-[var(--lt-border-strong)] bg-[var(--lt-surface)] px-3 py-1.5" />
+                      </div>
+                    ` : ""}
                   </div>
 
                   <div class="flex items-center gap-1.5 flex-wrap text-xs">
@@ -2074,7 +2190,7 @@
                   ${importedPacks.map(ip => `
                     <div class="p-3 rounded-xl bg-[var(--lt-surface-tint)] border border-[var(--lt-border)] flex flex-wrap items-center justify-between gap-2">
                       <div class="min-w-0">
-                        <div class="text-sm font-bold text-[var(--lt-ink)] truncate">${esc(ip.title)}</div>
+                        <div class="text-sm font-bold text-[var(--lt-ink)] truncate">${ip.packType === "lyrics" ? "🎵 " : "📦 "}${esc(ip.title)}${ip.artist ? ` <span class="text-xs font-normal text-[var(--lt-muted)]">— ${esc(ip.artist)}</span>` : ""}</div>
                         <div class="text-xs text-[var(--lt-muted)] mt-0.5">${ip.count} 条语料 · 关联 ${(ip.matchedNodeIds || []).length} 个树主干</div>
                       </div>
                       <div class="flex items-center gap-1.5 shrink-0">
@@ -2621,6 +2737,8 @@
       if (target.dataset.tab) {
         SpeechEngine.stop();
         UI.loopingCorpusId = null;
+        UI.seqPlayingItemId = null;
+        UI.seqPlayingPackId = null;
         STATE.activeTab = target.dataset.tab;
         if (STATE.activeTab === "review" && UI.reviewQueue.length === 0) {
           initReviewSession(false);
@@ -2920,7 +3038,8 @@
         return;
       }
       if (target.id === "btn-copy-prompt") {
-        const prompt = window.LingoTreeImport.buildExternalAgentPrompt(getPack(), getLangState(), UI.studioTargetNode || "auto");
+        const mode = STATE.activeLang === "ja" ? (UI.importPromptMode || "lyrics") : "general";
+        const prompt = window.LingoTreeImport.buildExternalAgentPrompt(getPack(), getLangState(), UI.studioTargetNode || "auto", mode);
         navigator.clipboard?.writeText(prompt).then(
           () => showToast("已复制外部 Agent 拆解 Prompt！发给任意 AI 后把返回的 JSON 粘回来即可", "success"),
           () => showToast("复制失败，请展开下方 Prompt 手动复制", "warn")
@@ -2928,7 +3047,8 @@
         return;
       }
       if (target.id === "btn-fill-sample-import") {
-        UI.importRawText = window.LingoTreeImport.getSamplePayload(STATE.activeLang);
+        const mode = STATE.activeLang === "ja" ? (UI.importPromptMode || "lyrics") : "general";
+        UI.importRawText = window.LingoTreeImport.getSamplePayload(STATE.activeLang, mode);
         UI.importError = "";
         try {
           UI.importPreview = window.LingoTreeImport.parseAndValidate(UI.importRawText, getPack(), getAllCorpus(), STATE.selectedNodeId);
@@ -2984,6 +3104,50 @@
       }
       if (target.dataset.deleteImportedPack) {
         deleteImportedPack(target.dataset.deleteImportedPack);
+        return;
+      }
+      if (target.dataset.importMode) {
+        UI.importPromptMode = target.dataset.importMode;
+        render();
+        return;
+      }
+      if (target.dataset.playSongSeq) {
+        const pid = target.dataset.playSongSeq;
+        const items = getAllCorpus().filter(c => c.packId === pid);
+        SpeechEngine.playSequence(
+          pid,
+          items,
+          getPack().profile.ttsLocale,
+          (itemId) => {
+            UI.seqPlayingPackId = pid;
+            UI.seqPlayingItemId = itemId;
+            render();
+          },
+          () => {
+            UI.seqPlayingPackId = null;
+            UI.seqPlayingItemId = null;
+            render();
+          }
+        );
+        return;
+      }
+      if (target.dataset.editSongUrl) {
+        const pid = target.dataset.editSongUrl;
+        const ls = getLangState();
+        const meta = (ls.importedPacks || []).find(p => p.id === pid);
+        if (!meta) return;
+        const entered = window.prompt("粘贴这首歌的播放链接（Spotify / Apple Music / B站 / YouTube，须以 https:// 开头）：", meta.sourceUrl || "");
+        if (entered !== null) {
+          const clean = window.LingoTreeImport.sanitizeHttpUrl(entered);
+          if (entered.trim() && !clean) {
+            showToast("请输入以 http:// 或 https:// 开头的有效网址", "warn");
+          } else {
+            meta.sourceUrl = clean;
+            saveState();
+            showToast(clean ? "已绑定原曲链接！" : "已清空原曲链接", "success");
+            render();
+          }
+        }
         return;
       }
       if (target.dataset.selectRp) {

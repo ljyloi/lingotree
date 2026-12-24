@@ -1,7 +1,7 @@
-// LingoTree External Agent Import Protocol v1
+// LingoTree External Agent Import Protocol v1.1 (General + Lyrics Mode)
 // Handles prompt generation, forgiving Markdown/JSON extraction, validation, and sample payloads.
 window.LingoTreeImport = {
-  buildExternalAgentPrompt(pack, langState, focusNodeId) {
+  buildExternalAgentPrompt(pack, langState, focusNodeId, mode = "general") {
     const mastered = [];
     const growing = [];
     const allCatalog = pack.nodes.map((n) => {
@@ -15,11 +15,66 @@ window.LingoTreeImport = {
       ? pack.nodes.find((n) => n.id === focusNodeId)
       : null;
 
+    if (mode === "lyrics") {
+      const lyricsExample = {
+        format: "lingotree-corpus-v1",
+        packType: "lyrics",
+        langId: pack.id,
+        packTitle: "歌曲名 — 歌手名（歌词精学）",
+        songTitle: "歌曲名",
+        artist: "歌手名",
+        sourceUrl: "https://（可选：填入 Spotify / Apple Music / B站 / YouTube 原曲链接）",
+        topicTag: "lyrics",
+        items: [
+          {
+            section: "サビ（副歌）",
+            targetNodeId: focusNode ? focusNode.id : "ja-trunk-11",
+            level: "N4",
+            translation: "即便迷茫着，我们依然面向明天继续前行。",
+            literalGloss: "还原正常语序：迷いながらも、僕らは明日へ向かって歩き続けている",
+            singingNote: "口语缩约：歩き続けている → 歩き続けてる；当て字：未来 唱作 あした",
+            clozeSurface: "歩き続けてる",
+            distractors: ["歩き続けてる", "歩き続ける", "歩き続けた", "歩き続けたい"],
+            tokens: [
+              { surface: "迷いながらも", reading: "まよいながらも", lemma: "迷う", pos: "verb", meaning: "虽然一边迷茫着（ながら+も转折）", morphologyChain: ["迷う", "ます干: 迷い", "+ ながらも(虽一边…仍…)"], linkedNodeIds: ["ja-trunk-05", "ja-trunk-17"] },
+              { surface: "未来へ", reading: "あしたへ", pos: "noun", meaning: "面向明天（歌词常见当て字：写作未来、唱作あした）", linkedNodeIds: ["ja-trunk-06"], isTargetFocus: true },
+              { surface: "歩き続けてる", reading: "あるきつづけてる", lemma: "歩き続ける", pos: "verb", meaning: "一直在继续前行（复合动词 + ている缩约）", morphologyChain: ["歩く+続ける", "て形: 歩き続けて", "口语持续: 歩き続けてる"], linkedNodeIds: ["ja-adv-04", "ja-trunk-11"], isTargetFocus: true }
+            ]
+          }
+        ]
+      };
+
+      return [
+        `你现在是 LingoTree（语树）的【🎵 日语歌词精学拆解 Agent】。请将我接下来发给你的【${pack.name} 歌词（主歌/副歌片段或整首）】，按自然乐句拆解为学习语料包，并严格输出为下方 JSON 格式，以便我一键导入 LingoTree 边听原曲边精读与刷 FSRS。`,
+        "",
+        "【我当前的语言树进度】",
+        `- 已稳固掌握的主干 ID：${mastered.length > 0 ? mastered.join(", ") : "（刚起步，请对中高级表达在 meaning 中给通俗解释）"}`,
+        `- 正在生长的主干 ID：${growing.length > 0 ? growing.join(", ") : "无"}`,
+        "",
+        "【歌词拆解专属要求（非常重要！）】",
+        "1. 保留歌曲原汁原味的乐句顺序，每句标注 section（如 Aメロ / Bメロ / サビ[副歌] / Cメロ）；",
+        "2. reading 字段必须写【歌手实际唱出来的假名读音】——遇到日文歌常见的「当て字」（如「運命」唱作「さだめ」、「未来」唱作「あした」、「地球」唱作「ほし」），请按实际唱音标 reading，并在 singingNote 里点破！",
+        "3. 歌词里经常省略助词或倒装语序，请在 literalGloss 中还原出完整的正常语法语序，帮我秒懂结构；",
+        "4. 遇到口语缩约（ている→てる、てしまう→ちゃう、ておく→とく、〜なきゃ），请在 morphologyChain 写出还原链；",
+        "5. 请尽量为每句提供 clozeSurface（精准等于某个 token 的 surface）与 4 个 distractors，并把最值得收藏的诗意语块标上 isTargetFocus: true。",
+        "",
+        "【可用的语言树节点 ID 清单（linkedNodeIds 与 targetNodeId 请从这里选）】",
+        ...allCatalog,
+        "",
+        "【歌词 JSON 结构示例】",
+        "```json",
+        JSON.stringify(lyricsExample, null, 2),
+        "```",
+        "",
+        "请把你想学的歌曲名、歌手名和歌词粘贴在这句话下面："
+      ].join("\n");
+    }
+
     const sampleExample = pack.id === "ja"
       ? {
           format: "lingotree-corpus-v1",
           langId: "ja",
-          packTitle: "自选专题名称（如：葬送的芙莉莲 第1话 / NHK 科技新闻）",
+          packTitle: "自选专题名称（如：动漫第1话台词 / NHK 科技新闻）",
           topicTag: "imported",
           items: [
             {
@@ -87,7 +142,87 @@ window.LingoTreeImport = {
     ].join("\n");
   },
 
-  getSamplePayload(langId) {
+  getSamplePayload(langId, mode = "general") {
+    if (langId === "ja" && mode === "lyrics") {
+      // Original copyright-free J-Pop style demo lyrics showcasing Aメロ/サビ, 当て字, contractions, and tree links
+      return JSON.stringify({
+        format: "lingotree-corpus-v1",
+        packType: "lyrics",
+        langId: "ja",
+        packTitle: "夜明けの電車（原创 J-Pop 歌词精学演示）",
+        songTitle: "夜明けの電車",
+        artist: "LingoTree Demo",
+        sourceUrl: "",
+        topicTag: "lyrics",
+        items: [
+          {
+            section: "Aメロ（主歌）",
+            targetNodeId: "ja-trunk-11",
+            level: "N5",
+            translation: "在黎明前安静的月台上，微风轻轻拂过耳畔。",
+            literalGloss: "黎明前的 静谧月台 [在]，微风 轻轻 吹拂着",
+            singingNote: "口语缩约：吹いている → 吹いてる（日文歌主歌极常见省 い 唱法）",
+            clozeSurface: "吹いてる",
+            distractors: ["吹いてる", "吹いた", "吹く", "吹かない"],
+            tokens: [
+              { surface: "夜明け前の", reading: "よあけまえの", pos: "chunk", meaning: "黎明之前的", linkedNodeIds: ["ja-trunk-02", "ja-trunk-21"] },
+              { surface: "静かなホームで", reading: "しずかなホームで", pos: "chunk", meaning: "在安静的站台上（な形+场所で）", linkedNodeIds: ["ja-trunk-09", "ja-trunk-06"] },
+              { surface: "風がそっと", reading: "かぜがそっと", pos: "chunk", meaning: "微风轻轻地", linkedNodeIds: ["ja-trunk-07"] },
+              { surface: "吹いてる", reading: "ふいてる", lemma: "吹く", pos: "verb", meaning: "正吹拂着（吹いている缩约）", morphologyChain: ["吹く(五段)", "て形: 吹いて", "口语持续: 吹いてる"], linkedNodeIds: ["ja-trunk-10", "ja-trunk-11"], isTargetFocus: true }
+            ]
+          },
+          {
+            section: "Bメロ（过渡段）",
+            targetNodeId: "ja-trunk-19",
+            level: "N3",
+            translation: "昨天没能说出口的那句话，至今依然在胸口微微发烫。",
+            literalGloss: "[昨天没能说出口的] 话语 [焦点]，现在也 在胸口 闪烁/发烫着",
+            singingNote: "省略助词「を」+ 动词简体否定「言えなかった」直接修饰名词「言葉」",
+            clozeSurface: "言えなかった言葉",
+            distractors: ["言えなかった言葉", "言えなかったの言葉", "言えません言葉", "言って言葉"],
+            tokens: [
+              { surface: "昨日", reading: "きのう", pos: "noun", meaning: "昨天", linkedNodeIds: ["ja-trunk-08"] },
+              { surface: "言えなかった言葉", reading: "いえなかったことば", lemma: "言う", pos: "noun", meaning: "没能说出口的话（可能形否定+名词修饰）", morphologyChain: ["言う", "可能形: 言える", "否定过去: 言えなかった", "+ 言葉"], linkedNodeIds: ["ja-trunk-13", "ja-trunk-19"], isTargetFocus: true },
+              { surface: "が", reading: "が", pos: "particle", meaning: "主语焦点", linkedNodeIds: ["ja-trunk-07"] },
+              { surface: "今も胸で光ってる", reading: "いまもむねでひかってる", lemma: "光る", pos: "verb", meaning: "至今仍在心底闪耀着", morphologyChain: ["光る", "て形: 光って", "口语持续: 光ってる"], linkedNodeIds: ["ja-trunk-11"] }
+            ]
+          },
+          {
+            section: "サビ（副歌）",
+            targetNodeId: "ja-trunk-17",
+            level: "N4",
+            translation: "即便迷茫着，我依然要乘上列车，向着闪耀的明天奔去！",
+            literalGloss: "一边迷茫着也，向着 [闪耀的] 明天(未来) 迈出脚步吧",
+            singingNote: "经典歌词当て字：写作「未来」、唱作「あした（明天）」；「走り出そう」为复合动词+意向形",
+            clozeSurface: "走り出そう",
+            distractors: ["走り出そう", "走り出す", "走り出した", "走り出さない"],
+            tokens: [
+              { surface: "迷いながらも", reading: "まよいながらも", lemma: "迷う", pos: "verb", meaning: "即便一边迷茫着", morphologyChain: ["迷う", "ます干: 迷い", "+ ながらも"], linkedNodeIds: ["ja-trunk-17"], isTargetFocus: true },
+              { surface: "輝く未来へ", reading: "かがやくあしたへ", pos: "chunk", meaning: "向着闪耀的明天（未来 唱作 あした）", linkedNodeIds: ["ja-trunk-06", "ja-trunk-19"], isTargetFocus: true },
+              { surface: "今", reading: "いま", pos: "noun", meaning: "此刻", linkedNodeIds: ["ja-trunk-11"] },
+              { surface: "走り出そう", reading: "はしりだそう", lemma: "走り出す", pos: "verb", meaning: "迈步奔跑起来吧（复合动词+意向形）", morphologyChain: ["走る+出す(突发启动)", "意向形: 走り出そう"], linkedNodeIds: ["ja-adv-04", "ja-trunk-25"], isTargetFocus: true }
+            ]
+          },
+          {
+            section: "サビ（副歌尾句）",
+            targetNodeId: "ja-trunk-20",
+            level: "N4",
+            translation: "如果穿过漫长黑夜的话，一定就能遇见全新的自己。",
+            literalGloss: "穿过黑夜了的话(たら)，一定 能遇见全新的自己",
+            singingNote: "条件句「〜たら」+ 可能形「会える」+ 推量确认「はずさ（男声/摇滚口语感）」",
+            clozeSurface: "越えたら",
+            distractors: ["越えたら", "越えて", "越える", "越えない"],
+            tokens: [
+              { surface: "長い夜を", reading: "ながいよるを", pos: "chunk", meaning: "漫长的黑夜", linkedNodeIds: ["ja-trunk-09", "ja-trunk-05"] },
+              { surface: "越えたら", reading: "こえたら", lemma: "越える", pos: "verb", meaning: "一旦跨越之后（条件たら）", morphologyChain: ["越える(一段)", "た形: 越えた", "+ ら(条件)"], linkedNodeIds: ["ja-trunk-20"], isTargetFocus: true },
+              { surface: "きっと", reading: "きっと", pos: "adverb", meaning: "一定", linkedNodeIds: ["ja-n2-03"] },
+              { surface: "新しい自分に会えるはずさ", reading: "あたらしいじぶんにあえるはずさ", lemma: "会う", pos: "chunk", meaning: "一定能遇见全新的自己（可能形+はず）", linkedNodeIds: ["ja-trunk-13", "ja-n2-03"] }
+            ]
+          }
+        ]
+      }, null, 2);
+    }
+
     if (langId === "ja") {
       return JSON.stringify({
         format: "lingotree-corpus-v1",
@@ -167,6 +302,13 @@ window.LingoTreeImport = {
     }, null, 2);
   },
 
+  sanitizeHttpUrl(url) {
+    const s = String(url || "").trim();
+    if (!s) return "";
+    if (/^https?:\/\/\S+$/i.test(s) && !s.includes("（可选")) return s;
+    return "";
+  },
+
   extractJsonPayload(raw) {
     const text = String(raw || "").trim();
     if (!text) throw new Error("请先粘贴 Agent 生成的 JSON，或点击「✨ 填入示例包试跑」");
@@ -202,6 +344,10 @@ window.LingoTreeImport = {
     const parsed = this.extractJsonPayload(rawText);
 
     let packTitle = "Agent 导入专题包";
+    let packType = "general";
+    let songTitle = "";
+    let artist = "";
+    let sourceUrl = "";
     let topicTag = "imported";
     let langWarning = "";
     let rawItems = [];
@@ -211,7 +357,18 @@ window.LingoTreeImport = {
     } else if (parsed && Array.isArray(parsed.items)) {
       rawItems = parsed.items;
       if (parsed.packTitle) packTitle = String(parsed.packTitle).trim();
-      if (parsed.topicTag) topicTag = String(parsed.topicTag).trim();
+      if (parsed.packType === "lyrics" || parsed.songTitle || parsed.topicTag === "lyrics") {
+        packType = "lyrics";
+        topicTag = "lyrics";
+      } else if (parsed.topicTag) {
+        topicTag = String(parsed.topicTag).trim();
+      }
+      if (parsed.songTitle) songTitle = String(parsed.songTitle).trim();
+      if (parsed.artist) artist = String(parsed.artist).trim();
+      if (parsed.sourceUrl) sourceUrl = this.sanitizeHttpUrl(parsed.sourceUrl);
+      if (packType === "lyrics" && !parsed.packTitle && songTitle) {
+        packTitle = artist ? `${songTitle} — ${artist}` : songTitle;
+      }
       if (parsed.langId && parsed.langId !== pack.id) {
         langWarning = `提示：该包标注语言为 "${parsed.langId}"，当前激活语言为 "${pack.id}"，已按当前树自动兼容映射。`;
       }
@@ -314,15 +471,21 @@ window.LingoTreeImport = {
         }
       });
 
+      const tags = ["imported", topicTag, ...(Array.isArray(raw.topicTags) ? raw.topicTags : [])];
+      if (packType === "lyrics") tags.push("lyrics");
+
       normalizedItems.push({
         id: itemId,
         source: "agent_imported",
         packId,
+        packType,
         packTitle,
+        ...(raw.section ? { section: String(raw.section).trim() } : {}),
+        ...(raw.singingNote ? { singingNote: String(raw.singingNote).trim() } : {}),
         targetNodeId,
         requiredNodeIds: Array.from(reqSet),
         level: String(raw.level || (targetNode ? targetNode.level : "i+1")),
-        topicTags: Array.from(new Set(["imported", topicTag, ...(Array.isArray(raw.topicTags) ? raw.topicTags : [])])),
+        topicTags: Array.from(new Set(tags)),
         text: joinedText,
         translation: String(raw.translation || "（未提供译文）"),
         ...(raw.literalGloss ? { literalGloss: String(raw.literalGloss) } : {}),
@@ -337,7 +500,11 @@ window.LingoTreeImport = {
 
     return {
       packId,
+      packType,
       packTitle,
+      songTitle: songTitle || (packType === "lyrics" ? packTitle : ""),
+      artist,
+      sourceUrl,
       items: normalizedItems,
       matchedNodeIds: Array.from(matchedNodes),
       duplicateSkipped,
