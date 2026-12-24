@@ -325,14 +325,44 @@
       importPromptMode: "lyrics",
       seqPlayingItemId: null,
       seqPlayingPackId: null,
-      checkpointAnswers: {}
+      checkpointAnswers: {},
+      cloudUser: null,
+      cloudStatus: "offline", // "offline" | "connecting" | "syncing" | "synced" | "error"
+      cloudLastSyncAt: null,
+      cloudError: "",
+      cloudPopupBlockedUrl: "",
+      cloudModalOpen: false,
+      cloudBusy: false
     };
 
-    function saveState() {
+    function normalizeStateShape(candidate) {
+      const target = candidate || {};
+      if (!target.langs) target.langs = {};
+      Object.keys(LANGUAGE_PACKS).forEach((langId) => {
+        if (!target.langs[langId]) target.langs[langId] = createDefaultLangState(langId);
+        const defaultLs = createDefaultLangState(langId);
+        if (!target.langs[langId].nodeProgress) target.langs[langId].nodeProgress = {};
+        if (!Array.isArray(target.langs[langId].leaves)) target.langs[langId].leaves = [];
+        if (!Array.isArray(target.langs[langId].customCorpus)) target.langs[langId].customCorpus = [];
+        if (!Array.isArray(target.langs[langId].importedPacks)) target.langs[langId].importedPacks = [];
+        Object.keys(defaultLs.nodeProgress).forEach((nid) => {
+          if (!target.langs[langId].nodeProgress[nid]) {
+            target.langs[langId].nodeProgress[nid] = defaultLs.nodeProgress[nid];
+          }
+        });
+      });
+      if (!LANGUAGE_PACKS[target.activeLang]) target.activeLang = "ja";
+      return target;
+    }
+
+    function saveState(skipCloudPush = false) {
       try {
         localStorage.setItem(STORAGE_KEY, JSON.stringify(STATE));
       } catch (e) {
         console.warn("Could not save state:", e);
+      }
+      if (!skipCloudPush && window.LingoTreeCloud && window.LingoTreeCloud.user) {
+        window.LingoTreeCloud.pushState(STATE);
       }
     }
 
@@ -574,6 +604,7 @@
       root.classList.add("hidden");
       root.classList.remove("flex");
       root.innerHTML = "";
+      UI.cloudModalOpen = false;
     }
 
     function levelBadgeClass(level) {
@@ -581,6 +612,40 @@
       if (level === "N2" || level === "N3") return "bg-[var(--lt-indigo-soft)] text-[var(--lt-indigo)]";
       if (level === "入门") return "bg-[var(--lt-wood-soft)] text-[var(--lt-wood)]";
       return "bg-[var(--lt-leaf-soft)] text-[var(--lt-forest)]";
+    }
+
+    function renderCloudButton() {
+      const btn = document.getElementById("btn-cloud-sync");
+      if (!btn) return;
+      const u = UI.cloudUser;
+      if (!u) {
+        btn.className = "text-xs font-semibold px-2 sm:px-2.5 py-1.5 rounded-lg border border-[var(--lt-border-strong)] bg-[var(--lt-surface)] hover:bg-[var(--lt-bg-warm)] text-[var(--lt-ink)] transition cursor-pointer flex items-center gap-1.5";
+        btn.title = "登录 Google 账号以开启多端云端实时同步";
+        btn.innerHTML = `<span>☁️</span><span class="hidden sm:inline">云端登录</span>`;
+        return;
+      }
+      const statusMap = {
+        synced: { dot: "bg-emerald-500", label: "已同步" },
+        syncing: { dot: "bg-amber-400 animate-pulse", label: "同步中" },
+        connecting: { dot: "bg-amber-400 animate-pulse", label: "连接中" },
+        error: { dot: "bg-rose-500", label: "同步异常" },
+        offline: { dot: "bg-stone-400", label: "离线" }
+      };
+      const st = statusMap[UI.cloudStatus] || statusMap.synced;
+      const initial = esc((u.displayName || u.email || "U").slice(0, 1).toUpperCase());
+      const shortName = esc((u.displayName || u.email || "已登录").split(" ")[0].slice(0, 10));
+      const avatar = u.photoURL
+        ? `<img src="${esc(u.photoURL)}" alt="" referrerpolicy="no-referrer" class="w-4 h-4 rounded-full object-cover shrink-0" />`
+        : `<span class="w-4 h-4 rounded-full bg-[var(--lt-forest)] text-white text-[10px] font-bold flex items-center justify-center shrink-0">${initial}</span>`;
+      btn.className = "text-xs font-semibold px-2 sm:px-2.5 py-1.5 rounded-lg border border-[var(--lt-forest)]/30 bg-[var(--lt-leaf-soft)]/70 hover:bg-[var(--lt-leaf-soft)] text-[var(--lt-forest)] transition cursor-pointer flex items-center gap-1.5";
+      btn.title = `云端账号：${u.email || u.displayName}（${st.label}）`;
+      btn.innerHTML = `
+        <span class="relative inline-flex items-center">
+          ${avatar}
+          <span class="w-2 h-2 rounded-full ${st.dot} ring-1 ring-white absolute -bottom-0.5 -right-0.5"></span>
+        </span>
+        <span class="hidden sm:inline max-w-[78px] truncate">${shortName}</span>
+      `;
     }
 
     // =========================================================================
@@ -596,6 +661,7 @@
       const leafCount = (ls.leaves || []).length;
 
       document.getElementById("lang-switcher").value = STATE.activeLang;
+      renderCloudButton();
       const badge = document.getElementById("nav-due-badge");
       badge.textContent = dueCount;
       badge.className = dueCount > 0
@@ -2608,6 +2674,143 @@
       `);
     }
 
+    function formatSyncTime(iso) {
+      if (!iso) return "尚未同步";
+      try {
+        const d = new Date(iso);
+        return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+      } catch {
+        return "刚刚";
+      }
+    }
+
+    function openCloudSyncModal() {
+      const u = UI.cloudUser;
+      const cloudReady = Boolean(window.LingoTreeCloud);
+      const isEmbedded = Boolean(window.LingoTreeCloud && window.LingoTreeCloud.isEmbedded);
+      const fallbackUrl = UI.cloudPopupBlockedUrl || (isEmbedded ? window.location.href : "");
+      const payloadKB = (new Blob([JSON.stringify(STATE)]).size / 1024).toFixed(1);
+
+      const statusLabels = {
+        synced: { cls: "bg-[var(--lt-leaf-soft)] text-[var(--lt-forest)]", text: "✓ 已实时同步到云端" },
+        syncing: { cls: "bg-[var(--lt-amber-soft)] text-[var(--lt-amber)]", text: "⟳ 正在同步到云端..." },
+        connecting: { cls: "bg-[var(--lt-amber-soft)] text-[var(--lt-amber)]", text: "⟳ 正在连接云端并合并数据..." },
+        error: { cls: "bg-[var(--lt-rose-soft)] text-[var(--lt-rose)]", text: "⚠ 同步遇到问题" },
+        offline: { cls: "bg-[var(--lt-bg-warm)] text-[var(--lt-muted)]", text: "未登录（仅本地存储）" }
+      };
+      const st = statusLabels[UI.cloudStatus] || statusLabels.offline;
+
+      const bodyHtml = !u ? `
+        <div class="p-4 sm:p-5 space-y-4">
+          <div class="p-3.5 rounded-xl bg-[var(--lt-leaf-soft)]/50 border border-[var(--lt-forest)]/20 space-y-2">
+            <div class="text-sm font-bold text-[var(--lt-forest)]">多端云端账号同步（离线优先）</div>
+            <p class="text-xs text-[var(--lt-muted)] leading-relaxed">
+              登录 Google 账号后，你的学习进度会加密绑定到个人专属云端文档，在手机 PWA、平板和电脑之间自动实时同步：
+            </p>
+            <ul class="text-xs text-[var(--lt-ink)] space-y-1 pl-4 list-disc">
+              <li>所有语言的主干节点解锁与掌握进度（Zero → N1）</li>
+              <li>FSRS 神经回路复习间隔与遗忘曲线参数</li>
+              <li>已嫁接的句型树叶、外部导入的歌词与语料包</li>
+              <li><strong>零丢失合并</strong>：首次登录会自动将当前设备离线进度与云端进度无损合并</li>
+            </ul>
+          </div>
+
+          ${fallbackUrl ? `
+            <div class="p-3.5 rounded-xl bg-[var(--lt-amber-soft)] border border-[var(--lt-amber)]/30 space-y-2">
+              <div class="text-xs font-bold text-[var(--lt-amber)]">
+                ${isEmbedded ? "当前在嵌入式预览窗口中运行，弹窗登录可能受限" : "浏览器拦截了登录弹窗或域名尚未生效"}
+              </div>
+              <p class="text-xs text-[var(--lt-ink)] leading-relaxed">
+                请点击下方按钮在独立浏览器标签页中打开 LingoTree 并完成 Google 登录：
+              </p>
+              <a href="${esc(fallbackUrl)}" target="_blank" rel="noopener noreferrer"
+                 class="inline-flex items-center justify-center gap-1.5 w-full px-4 py-2.5 rounded-xl bg-[var(--lt-amber)] text-white text-xs font-bold hover:opacity-95 transition">
+                <span>↗ 在新标签页打开并登录（Open in Browser to Sign In）</span>
+              </a>
+            </div>
+          ` : ""}
+
+          ${UI.cloudError && !fallbackUrl ? `
+            <div class="p-3 rounded-xl bg-[var(--lt-rose-soft)] border border-[var(--lt-rose)]/30 text-xs text-[var(--lt-rose)] break-all">
+              登录未完成：${esc(UI.cloudError)}
+            </div>
+          ` : ""}
+
+          <button id="btn-cloud-signin" ${!cloudReady || UI.cloudBusy ? "disabled" : ""}
+            class="lt-btn-primary w-full py-3 px-4 rounded-xl text-sm font-bold cursor-pointer flex items-center justify-center gap-2 disabled:opacity-60">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M21.35 11.1H12v2.92h5.35c-.23 1.48-1.69 4.35-5.35 4.35-3.22 0-5.85-2.67-5.85-5.95s2.63-5.95 5.85-5.95c1.83 0 3.06.78 3.76 1.45l2.56-2.48C16.68 3.91 14.55 3 12 3 6.97 3 2.9 7.03 2.9 12s4.07 9 9.1 9c5.25 0 8.73-3.69 8.73-8.88 0-.6-.06-1.05-.13-1.52z"/></svg>
+            <span>${UI.cloudBusy ? "正在打开 Google 登录窗口..." : "使用 Google 账号登录并同步"}</span>
+          </button>
+
+          <p class="text-[11px] text-[var(--lt-subtle)] text-center">
+            不登录也可 100% 离线使用全部功能；当前本地数据大小约 ${payloadKB} KB。
+          </p>
+        </div>
+      ` : `
+        <div class="p-4 sm:p-5 space-y-4">
+          <div class="flex items-center gap-3 p-3.5 rounded-xl bg-[var(--lt-bg-warm)] border border-[var(--lt-border)]">
+            ${u.photoURL
+              ? `<img src="${esc(u.photoURL)}" alt="" referrerpolicy="no-referrer" class="w-11 h-11 rounded-full object-cover border border-[var(--lt-border-strong)] shrink-0" />`
+              : `<div class="w-11 h-11 rounded-full bg-[var(--lt-forest)] text-white text-base font-bold flex items-center justify-center shrink-0">${esc((u.displayName || u.email || "U").slice(0, 1).toUpperCase())}</div>`
+            }
+            <div class="min-w-0 flex-1">
+              <div class="text-sm font-bold text-[var(--lt-ink)] truncate">${esc(u.displayName || "Google 用户")}</div>
+              <div class="text-xs text-[var(--lt-muted)] truncate">${esc(u.email || u.uid)}</div>
+              <div class="mt-1.5 flex flex-wrap items-center gap-2">
+                <span class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold ${st.cls}">${st.text}</span>
+                <span class="text-[11px] text-[var(--lt-subtle)]">最近同步：${formatSyncTime(UI.cloudLastSyncAt)}</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-2 gap-2.5 text-xs">
+            <div class="p-3 rounded-xl bg-[var(--lt-surface)] border border-[var(--lt-border)]">
+              <div class="text-[var(--lt-muted)]">当前数据体积</div>
+              <div class="text-sm font-bold text-[var(--lt-ink)] mt-0.5">${payloadKB} KB <span class="text-[11px] font-normal text-[var(--lt-subtle)]">/ 740 KB</span></div>
+            </div>
+            <div class="p-3 rounded-xl bg-[var(--lt-surface)] border border-[var(--lt-border)]">
+              <div class="text-[var(--lt-muted)]">同步模式</div>
+              <div class="text-sm font-bold text-[var(--lt-forest)] mt-0.5">本地优先 + 云端实时</div>
+            </div>
+          </div>
+
+          ${UI.cloudError ? `
+            <div class="p-3 rounded-xl bg-[var(--lt-rose-soft)] border border-[var(--lt-rose)]/30 text-xs text-[var(--lt-rose)] break-all">
+              同步错误信息：${esc(UI.cloudError)}
+            </div>
+          ` : ""}
+
+          <div class="flex flex-wrap gap-2">
+            <button id="btn-cloud-sync-now" class="lt-btn-primary flex-1 px-3.5 py-2.5 rounded-xl text-xs font-semibold cursor-pointer">立即同步到云端</button>
+            <button id="btn-export-backup" class="px-3.5 py-2.5 rounded-xl border border-[var(--lt-border-strong)] bg-[var(--lt-surface)] hover:bg-[var(--lt-bg-warm)] text-xs font-semibold text-[var(--lt-ink)] cursor-pointer">导出 JSON</button>
+            <button id="btn-cloud-signout" class="px-3.5 py-2.5 rounded-xl border border-[var(--lt-rose)]/30 bg-[var(--lt-rose-soft)] text-[var(--lt-rose)] text-xs font-semibold cursor-pointer">退出登录</button>
+          </div>
+
+          <p class="text-[11px] text-[var(--lt-subtle)]">
+            退出登录后不会清除你当前设备上的离线进度，下次登录会自动恢复多端同步。
+          </p>
+        </div>
+      `;
+
+      UI.cloudModalOpen = true;
+      openModal(`
+        <div class="lt-card rounded-2xl w-full max-w-md overflow-hidden lt-fade-in">
+          <div class="p-4 sm:p-5 border-b border-[var(--lt-border)] bg-[var(--lt-surface-tint)] flex items-center justify-between">
+            <div class="flex items-center gap-2">
+              <span class="text-lg">☁️</span>
+              <div>
+                <h3 class="text-base font-bold text-[var(--lt-ink)]">云端账号同步</h3>
+                <p class="text-xs text-[var(--lt-muted)]">Google 账号 + Firestore 专属加密进度同步</p>
+              </div>
+            </div>
+            <button data-close-modal class="text-xs px-2.5 py-1 rounded-lg bg-[var(--lt-bg-warm)] text-[var(--lt-muted)] cursor-pointer">关闭</button>
+          </div>
+          ${bodyHtml}
+        </div>
+      `);
+      UI.cloudModalOpen = true;
+    }
+
     function openSchemaModal() {
       const pack = getPack();
       const sampleJson = JSON.stringify({
@@ -2624,16 +2827,30 @@
         <div class="lt-card rounded-2xl w-full max-w-2xl overflow-hidden lt-fade-in">
           <div class="p-4 sm:p-5 border-b border-[var(--lt-border)] bg-[var(--lt-surface-tint)] flex items-center justify-between">
             <div>
-              <h3 class="text-base font-bold text-[var(--lt-ink)]">通用语言包 Schema 与本地进度备份</h3>
-              <p class="text-xs text-[var(--lt-muted)] mt-0.5">引擎与语言内容彻底解耦，切换「日本語 / Español」均由同一套 Schema 驱动</p>
+              <h3 class="text-base font-bold text-[var(--lt-ink)]">通用语言包 Schema 与进度备份</h3>
+              <p class="text-xs text-[var(--lt-muted)] mt-0.5">支持云端账号自动多端同步，也保留本地 JSON 导入/导出</p>
             </div>
             <button data-close-modal class="text-xs px-2.5 py-1 rounded-lg bg-[var(--lt-bg-warm)] text-[var(--lt-muted)] cursor-pointer">关闭</button>
           </div>
           <div class="p-4 sm:p-5 space-y-4 max-h-[75vh] overflow-y-auto lt-scroll">
+            <div class="p-3.5 rounded-xl bg-[var(--lt-leaf-soft)]/50 border border-[var(--lt-forest)]/20 flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div class="text-xs font-bold text-[var(--lt-forest)]">
+                  ${UI.cloudUser ? `☁️ 已连接云端账号：${esc(UI.cloudUser.email || UI.cloudUser.displayName)}` : "☁️ 推荐使用云端账号自动同步"}
+                </div>
+                <div class="text-[11px] text-[var(--lt-muted)] mt-0.5">
+                  ${UI.cloudUser ? "学习进度、FSRS 与导入的歌词包会在多设备之间实时同步。" : "登录 Google 账号后，换手机或清缓存都不丢进度。"}
+                </div>
+              </div>
+              <button id="btn-open-cloud-from-schema" class="lt-btn-primary px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer">
+                ${UI.cloudUser ? "管理云端同步" : "去登录云端"}
+              </button>
+            </div>
+
             <div class="flex flex-wrap gap-2">
-              <button id="btn-export-backup" class="lt-btn-primary px-3.5 py-2 rounded-xl text-xs font-semibold cursor-pointer">导出当前学习进度 JSON</button>
+              <button id="btn-export-backup" class="px-3.5 py-2 rounded-xl border border-[var(--lt-border-strong)] bg-[var(--lt-surface)] hover:bg-[var(--lt-bg-warm)] text-xs font-semibold text-[var(--lt-ink)] cursor-pointer">导出本地进度 JSON</button>
               <label class="px-3.5 py-2 rounded-xl border border-[var(--lt-border-strong)] bg-[var(--lt-surface)] hover:bg-[var(--lt-bg-warm)] text-xs font-semibold text-[var(--lt-ink)] cursor-pointer">
-                导入进度备份
+                导入本地备份
                 <input id="input-import-backup" type="file" accept=".json" class="hidden" />
               </label>
               <button id="btn-reset-lang" class="px-3.5 py-2 rounded-xl border border-[var(--lt-rose)]/30 bg-[var(--lt-rose-soft)] text-[var(--lt-rose)] text-xs font-semibold cursor-pointer ml-auto">重置当前语言进度</button>
@@ -2755,6 +2972,52 @@
       }
 
       // Header buttons
+      if (target.id === "btn-cloud-sync" || target.id === "btn-open-cloud-from-schema") {
+        openCloudSyncModal();
+        return;
+      }
+      if (target.id === "btn-cloud-signin") {
+        if (!window.LingoTreeCloud || UI.cloudBusy) return;
+        UI.cloudBusy = true;
+        UI.cloudError = "";
+        UI.cloudPopupBlockedUrl = "";
+        if (UI.cloudModalOpen) openCloudSyncModal();
+        window.LingoTreeCloud.signInWithGoogle().then((res) => {
+          UI.cloudBusy = false;
+          if (res && res.redirected) return;
+          if (res && res.user) {
+            showToast(`☁️ 已登录：${res.user.displayName || res.user.email}`, "success");
+          } else if (res && res.blockedFallbackUrl) {
+            UI.cloudPopupBlockedUrl = res.blockedFallbackUrl;
+            UI.cloudError = res.errorCode || "";
+            showToast("登录弹窗被拦截或受限，请点击在新标签页打开", "warn");
+          } else if (res && res.errorMessage) {
+            UI.cloudError = res.errorCode ? `${res.errorCode}: ${res.errorMessage}` : res.errorMessage;
+            showToast("Google 登录未完成", "warn");
+          }
+          renderHeader();
+          if (UI.cloudModalOpen) openCloudSyncModal();
+        });
+        return;
+      }
+      if (target.id === "btn-cloud-sync-now") {
+        if (!window.LingoTreeCloud || !UI.cloudUser) return;
+        window.LingoTreeCloud.pushStateNow(STATE).then((ok) => {
+          if (ok) showToast("☁️ 已成功同步到云端", "success");
+          renderHeader();
+          if (UI.cloudModalOpen) openCloudSyncModal();
+        });
+        return;
+      }
+      if (target.id === "btn-cloud-signout") {
+        if (!window.LingoTreeCloud) return;
+        window.LingoTreeCloud.signOutUser().then(() => {
+          showToast("已退出云端账号（本地离线进度已保留）", "info");
+          closeModal();
+          renderHeader();
+        });
+        return;
+      }
       if (target.id === "btn-placement") {
         openPlacementModal();
         return;
@@ -3335,5 +3598,61 @@
     SpeechEngine.init();
     recomputeUnlocks();
     render();
+
+    if (window.LingoTreeCloud) {
+      window.LingoTreeCloud.init({
+        getLocalState: () => STATE,
+        onAuthChange: (user) => {
+          UI.cloudUser = user;
+          UI.cloudError = "";
+          if (!user) {
+            UI.cloudStatus = "offline";
+          }
+          renderHeader();
+          if (UI.cloudModalOpen) openCloudSyncModal();
+        },
+        onSyncStatus: (info) => {
+          UI.cloudStatus = info.status || "offline";
+          UI.cloudLastSyncAt = info.lastSyncAt || UI.cloudLastSyncAt;
+          UI.cloudError = info.error || "";
+          if (info.popupBlockedUrl) UI.cloudPopupBlockedUrl = info.popupBlockedUrl;
+          renderHeader();
+          if (UI.cloudModalOpen) openCloudSyncModal();
+        },
+        onCloudState: (remoteState, meta) => {
+          const prevTab = STATE.activeTab;
+          const prevSelected = STATE.selectedNodeId;
+          const prevLang = STATE.activeLang;
+          STATE = normalizeStateShape({
+            ...STATE,
+            speechRate: remoteState.speechRate || STATE.speechRate,
+            corpusMode: remoteState.corpusMode || STATE.corpusMode,
+            langs: remoteState.langs || STATE.langs
+          });
+          STATE.activeTab = prevTab;
+          STATE.activeLang = LANGUAGE_PACKS[prevLang] ? prevLang : (remoteState.activeLang || "ja");
+          if (LANGUAGE_PACKS[STATE.activeLang].nodes.find(n => n.id === prevSelected)) {
+            STATE.selectedNodeId = prevSelected;
+          } else {
+            STATE.selectedNodeId = LANGUAGE_PACKS[STATE.activeLang].nodes[0].id;
+          }
+          SpeechEngine.rate = STATE.speechRate || 1.0;
+          recomputeUnlocks();
+          saveState(true);
+          render();
+          if (UI.cloudModalOpen) openCloudSyncModal();
+          showToast(
+            meta && meta.isInitialMerge ? "☁️ 已完成云端与本地数据合并同步" : "☁️ 已从其他设备同步最新学习进度",
+            "success"
+          );
+        },
+        onError: (err) => {
+          UI.cloudError = err && err.message ? err.message : String(err);
+          showToast("云端同步遇到异常，本地进度不受影响", "warn");
+          renderHeader();
+          if (UI.cloudModalOpen) openCloudSyncModal();
+        }
+      });
+    }
   })();
   

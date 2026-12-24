@@ -1,0 +1,6 @@
+{
+  "projects": {
+    "default": "vaulted-cosmos-qtpdm",
+    "production": "vaulted-cosmos-qtpdm"
+  }
+}

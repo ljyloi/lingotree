@@ -1,0 +1,66 @@
+{
+  "entities": {
+    "UserSyncState": {
+      "title": "UserSyncState",
+      "description": "Per-user private LingoTree learning state synced across devices (progress, FSRS cards, grafted leaves, and imported Agent/lyrics packs).",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the document owner (immutable, matches document ID).",
+          "maxLength": 128
+        },
+        "schemaVersion": {
+          "type": "number",
+          "description": "Sync payload schema version (currently 1)."
+        },
+        "activeLang": {
+          "type": "string",
+          "description": "Active language pack ID (e.g. ja, es).",
+          "maxLength": 16,
+          "pattern": "^[a-z]{2,8}$"
+        },
+        "speechRate": {
+          "type": "number",
+          "description": "Preferred TTS playback rate (0.5 to 2.0)."
+        },
+        "corpusMode": {
+          "type": "string",
+          "description": "Preferred corpus reading mode (blind, ruby, or xray).",
+          "maxLength": 16
+        },
+        "payloadJson": {
+          "type": "string",
+          "description": "JSON-serialized per-language learning progress, FSRS states, user leaves, and imported packs (capped at 750 KB).",
+          "maxLength": 750000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Firestore server timestamp when the user sync document was created (immutable)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Firestore server timestamp of the latest sync update."
+        }
+      },
+      "required": [
+        "uid",
+        "schemaVersion",
+        "activeLang",
+        "speechRate",
+        "corpusMode",
+        "payloadJson",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/user_sync/{userId}": {
+      "schema": "UserSyncState",
+      "description": "Private per-user LingoTree cloud sync state, accessible strictly to the authenticated owner."
+    }
+  }
+}

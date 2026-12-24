@@ -1,0 +1,91 @@
+rules_version = '2';
+
+// Assumed Data Model:
+// Collection user_sync (ID: {userId} == request.auth.uid) ->
+//   uid: string (required, immutable, == userId, size 1..128)
+//   schemaVersion: number (required, == 1)
+//   activeLang: string (required, matches ^[a-z]{2,8}$, size <= 16)
+//   speechRate: number (required, 0.5..2.0)
+//   corpusMode: string (required, in ['blind', 'ruby', 'xray'], size <= 16)
+//   payloadJson: string (required, size 2..750000)
+//   createdAt: timestamp (required, immutable)
+//   updatedAt: timestamp (required)
+//
+// Access Matrix:
+// Collection user_sync/{userId}:
+//   get: owner only (request.auth.uid == userId)
+//   list: denied (private per-user state; no enumeration)
+//   create: owner only, uid == userId, valid schema & bounds
+//   update: owner only, uid & createdAt immutable, valid schema & bounds
+//   delete: owner only
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function hasRequiredFields(data, fields) {
+      return data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(data, fields) {
+      return data.keys().hasOnly(fields);
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isValidUserSyncState(data, userId) {
+      return hasRequiredFields(data, [
+          'uid', 'schemaVersion', 'activeLang', 'speechRate',
+          'corpusMode', 'payloadJson', 'createdAt', 'updatedAt'
+        ])
+        && hasOnlyAllowedFields(data, [
+          'uid', 'schemaVersion', 'activeLang', 'speechRate',
+          'corpusMode', 'payloadJson', 'createdAt', 'updatedAt'
+        ])
+        && data.uid is string
+        && data.uid == userId
+        && data.uid.size() >= 1
+        && data.uid.size() <= 128
+        && data.schemaVersion is int
+        && data.schemaVersion == 1
+        && data.activeLang is string
+        && data.activeLang.size() >= 2
+        && data.activeLang.size() <= 16
+        && data.activeLang.matches("^[a-z]{2,8}$")
+        && data.speechRate is number
+        && data.speechRate >= 0.5
+        && data.speechRate <= 2.0
+        && data.corpusMode is string
+        && data.corpusMode.size() <= 16
+        && data.corpusMode in ['blind', 'ruby', 'xray']
+        && data.payloadJson is string
+        && data.payloadJson.size() >= 2
+        && data.payloadJson.size() <= 750000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /user_sync/{userId} {
+      allow get: if isOwner(userId);
+      allow list: if false;
+      allow create: if isOwner(userId)
+        && isValidUserSyncState(request.resource.data, userId);
+      allow update: if isOwner(userId)
+        && areImmutableFieldsUnchanged(['uid', 'createdAt'])
+        && isValidUserSyncState(request.resource.data, userId);
+      allow delete: if isOwner(userId);
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

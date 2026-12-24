@@ -32,17 +32,22 @@
         </div>
 
         <!-- Language Switcher + Quick Actions -->
-        <div class="flex items-center gap-1.5 sm:gap-2 shrink-0">
-          <select id="lang-switcher" aria-label="选择语言包" class="text-xs sm:text-sm font-medium rounded-lg border border-[var(--lt-border-strong)] bg-[var(--lt-surface)] text-[var(--lt-ink)] px-2 sm:px-2.5 py-1.5 cursor-pointer focus:outline-none focus:ring-2 focus:ring-[var(--lt-forest)]/30 max-w-[132px] sm:max-w-none">
+        <div class="flex items-center gap-1 sm:gap-2 shrink-0">
+          <select id="lang-switcher" aria-label="选择语言包" class="text-xs sm:text-sm font-medium rounded-lg border border-[var(--lt-border-strong)] bg-[var(--lt-surface)] text-[var(--lt-ink)] px-1.5 sm:px-2.5 py-1.5 cursor-pointer focus:outline-none focus:ring-2 focus:ring-[var(--lt-forest)]/30 max-w-[104px] sm:max-w-none">
             <option value="ja">🇯🇵 日本語 (→N1)</option>
             <option value="es">🇪🇸 Español (演示)</option>
           </select>
 
-          <button id="btn-placement" class="text-xs font-medium px-2.5 py-1.5 rounded-lg border border-[var(--lt-border-strong)] bg-[var(--lt-surface)] hover:bg-[var(--lt-bg-warm)] text-[var(--lt-ink)] transition cursor-pointer flex items-center gap-1">
-            <span>定级/跳过</span>
+          <button id="btn-cloud-sync" class="text-xs font-semibold px-2 sm:px-2.5 py-1.5 rounded-lg border border-[var(--lt-border-strong)] bg-[var(--lt-surface)] hover:bg-[var(--lt-bg-warm)] text-[var(--lt-ink)] transition cursor-pointer flex items-center gap-1.5">
+            <span>☁️</span>
+            <span class="hidden sm:inline">云端登录</span>
           </button>
 
-          <button id="btn-install-pwa" class="text-xs font-semibold px-2.5 py-1.5 rounded-lg bg-[var(--lt-leaf-soft)] text-[var(--lt-forest)] border border-[var(--lt-forest)]/20 hover:bg-[var(--lt-forest)] hover:text-white transition cursor-pointer flex items-center gap-1">
+          <button id="btn-placement" class="text-xs font-medium px-2 sm:px-2.5 py-1.5 rounded-lg border border-[var(--lt-border-strong)] bg-[var(--lt-surface)] hover:bg-[var(--lt-bg-warm)] text-[var(--lt-ink)] transition cursor-pointer flex items-center gap-1">
+            <span class="sm:hidden">定级</span><span class="hidden sm:inline">定级/跳过</span>
+          </button>
+
+          <button id="btn-install-pwa" class="text-xs font-semibold px-2 sm:px-2.5 py-1.5 rounded-lg bg-[var(--lt-leaf-soft)] text-[var(--lt-forest)] border border-[var(--lt-forest)]/20 hover:bg-[var(--lt-forest)] hover:text-white transition cursor-pointer flex items-center gap-1">
             <span>📲</span>
             <span class="hidden sm:inline">装到桌面</span>
           </button>
@@ -127,6 +132,7 @@
   <script src="./data-ja-corpus-ext.js"></script>
   <script src="./data-es.js"></script>
   <script src="./import-protocol.js"></script>
+  <script src="./cloud-sync.bundle.js"></script>
   <script src="./app.js"></script>
 </body>
 </html>

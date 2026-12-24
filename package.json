@@ -1,0 +1,12 @@
+{
+  "name": "lingotree-pwa",
+  "version": "6.0.0",
+  "description": "LingoTree (语树) — Tree-based language acquisition PWA with Firebase Auth & Firestore multi-device cloud sync.",
+  "private": true,
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  }
+}
