@@ -309,27 +309,80 @@ window.LingoTreeImport = {
     return "";
   },
 
-  extractJsonPayload(raw) {
-    const text = String(raw || "").trim();
-    if (!text) throw new Error("请先粘贴 Agent 生成的 JSON，或点击「✨ 填入示例包试跑」");
-    const fenceMatch = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
-    const candidate = fenceMatch ? fenceMatch[1].trim() : text;
-    try {
-      return JSON.parse(candidate);
-    } catch {
-      const firstBrace = candidate.indexOf("{");
-      const firstBracket = candidate.indexOf("[");
-      let start = -1;
-      let end = -1;
-      if (firstBrace >= 0 && (firstBracket < 0 || firstBrace < firstBracket)) {
-        start = firstBrace;
-        end = candidate.lastIndexOf("}");
-      } else if (firstBracket >= 0) {
-        start = firstBracket;
-        end = candidate.lastIndexOf("]");
+  findBalancedJsonEnd(str, startIdx) {
+    const openCh = str[startIdx];
+    const closeCh = openCh === "{" ? "}" : "]";
+    let depth = 0;
+    let inString = false;
+    let escaped = false;
+    for (let i = startIdx; i < str.length; i++) {
+      const ch = str[i];
+      if (inString) {
+        if (escaped) {
+          escaped = false;
+        } else if (ch === "\\") {
+          escaped = true;
+        } else if (ch === '"') {
+          inString = false;
+        }
+        continue;
       }
-      if (start >= 0 && end > start) {
-        return JSON.parse(candidate.slice(start, end + 1));
+      if (ch === '"') {
+        inString = true;
+      } else if (ch === openCh) {
+        depth += 1;
+      } else if (ch === closeCh) {
+        depth -= 1;
+        if (depth === 0) return i;
+      }
+    }
+    return -1;
+  },
+
+  extractJsonPayload(raw) {
+    const text = String(raw || "").replace(/^[\uFEFF\u200B]+|[\uFEFF\u200B]+$/g, "").trim();
+    if (!text) throw new Error("请先粘贴 Agent 生成的 JSON，或点击「✨ 填入示例包试跑」");
+
+    // 1. Try fenced code blocks first (supports multiple code blocks in a pasted markdown doc)
+    const fenceRegex = /```(?:json)?\s*([\s\S]*?)```/gi;
+    let match;
+    while ((match = fenceRegex.exec(text)) !== null) {
+      const block = match[1].trim();
+      if (!block) continue;
+      try {
+        return JSON.parse(block);
+      } catch {
+        const fb = block.indexOf("{");
+        const fk = block.indexOf("[");
+        const st = fb >= 0 && (fk < 0 || fb < fk) ? fb : fk;
+        if (st >= 0) {
+          const en = this.findBalancedJsonEnd(block, st);
+          if (en > st) {
+            try { return JSON.parse(block.slice(st, en + 1)); } catch {}
+          }
+        }
+      }
+    }
+
+    // 2. Try parsing the raw text directly
+    try {
+      return JSON.parse(text);
+    } catch {
+      // 3. Balanced-brace scan from the first { or [ (ignores trailing } / ``` / extra text)
+      const firstBrace = text.indexOf("{");
+      const firstBracket = text.indexOf("[");
+      const start = firstBrace >= 0 && (firstBracket < 0 || firstBrace < firstBracket)
+        ? firstBrace
+        : firstBracket;
+      if (start >= 0) {
+        const balancedEnd = this.findBalancedJsonEnd(text, start);
+        if (balancedEnd > start) {
+          return JSON.parse(text.slice(start, balancedEnd + 1));
+        }
+        const fallbackEnd = text[start] === "{" ? text.lastIndexOf("}") : text.lastIndexOf("]");
+        if (fallbackEnd > start) {
+          return JSON.parse(text.slice(start, fallbackEnd + 1));
+        }
       }
       throw new Error("未能识别合法 JSON，请确认粘贴了完整的 JSON 代码块");
     }
